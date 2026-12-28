@@ -192,7 +192,7 @@ function Browser({ surface, focused }: { surface: Surface; focused: boolean }) {
         <datalist id={`history-${surface.id}`}>{visited().slice(0, 100).map((u) => <option key={u} value={u} />)}</datalist>
         <input list={`history-${surface.id}`} ref={input} value={address} placeholder="Search or enter address" spellCheck={false} onChange={(e) => setAddress(e.target.value)} onFocus={(e) => e.target.select()} autoFocus={focused && !surface.url} />
         <button type="button" className="tool" title="Developer tools" onClick={() => view.current!.openDevTools()}><Icon name="code" size={14} /></button>
-        <button type="button" className="tool" title="Open in default browser" onClick={() => bridge.send('open:external', view.current!.getURL())}>↗</button>
+        <button type="button" className="tool" title="Open in default browser" onClick={() => bridge.send('open:external', view.current!.getURL())}><Icon name="link-external" size={14} /></button>
       </form>
       {loading && <div className="loading" />}
       <div className="web" ref={host} />

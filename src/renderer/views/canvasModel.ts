@@ -2,8 +2,8 @@
 import type { CanvasEdge, CanvasNode, Diagram, NodeKind, Workflow } from '../../shared/types';
 import { uid } from '../layout';
 
-export const NODE_W = 190;
-export const NODE_H = 72;
+export const NODE_W = 240;
+export const NODE_H = 84;
 export const GRID = 20;
 
 export const kinds: [NodeKind, string, string][] = [
@@ -18,24 +18,25 @@ const edge = (from: CanvasNode, to: CanvasNode, kind: CanvasEdge['kind'] = 'pare
 
 type Built = { nodes: CanvasNode[]; edges: CanvasEdge[] };
 
+/** Columns run left to right, the order in which steps execute. */
 function team(levels: [NodeKind, string][][], kind: CanvasEdge['kind'], x = 0, y = 0): Built {
-  const rows = levels.map((row, r) => row.map(([k, name], i) => node(k, name, x + (i - (row.length - 1) / 2) * 220, y + r * 130)));
+  const rows = levels.map((row, r) => row.map(([k, name], i) => node(k, name, x + r * 320, y + (i - (row.length - 1) / 2) * 120)));
   const edges: CanvasEdge[] = [];
   for (let r = 1; r < rows.length; r++) rows[r].forEach((n, i) => edges.push(edge(rows[r - 1][Math.floor(i * rows[r - 1].length / rows[r].length)], n, kind)));
   return { nodes: rows.flat(), edges };
 }
 
 export const builtinTemplates: [string, () => Built][] = [
-  ['Manager → Workers', () => team([[['manager', 'Manager']], [['worker', 'Worker 1'], ['worker', 'Worker 2'], ['worker', 'Worker 3']]], 'parent')],
+  ['Manager → Workers', () => team([[['manager', 'Manager']], [['worker', 'Worker 1'], ['worker', 'Worker 2'], ['worker', 'Worker 3']]], 'depends')],
   ['Researcher → Analyst → Developer', () => team([[['researcher', 'Researcher']], [['worker', 'Analyst']], [['worker', 'Developer']]], 'depends')],
-  ['Supervisor → Supervisors → Workers', () => team([[['orchestrator', 'Supervisor']], [['manager', 'Supervisor A'], ['manager', 'Supervisor B']], [['worker', 'Worker A1'], ['worker', 'Worker A2'], ['worker', 'Worker B1'], ['worker', 'Worker B2']]], 'parent')],
+  ['Supervisor → Supervisors → Workers', () => team([[['orchestrator', 'Supervisor']], [['manager', 'Supervisor A'], ['manager', 'Supervisor B']], [['worker', 'Worker A1'], ['worker', 'Worker A2'], ['worker', 'Worker B1'], ['worker', 'Worker B2']]], 'depends')],
   ['Parallel execution', () => {
     const t = team([[['worker', 'Task A'], ['worker', 'Task B'], ['worker', 'Task C']]], 'depends');
-    const join = node('manager', 'Combine results', 0, 140);
+    const join = node('manager', 'Combine results', 320, 0);
     return { nodes: [...t.nodes, join], edges: t.nodes.map((n) => edge(n, join, 'depends')) };
   }],
   ['Sequential execution', () => team([[['worker', 'Step 1']], [['worker', 'Step 2']], [['testing', 'Verify']]], 'depends')],
-  ['Independent agents', () => team([[['worker', 'Agent A'], ['worker', 'Agent B'], ['worker', 'Agent C']]], 'parent')],
+  ['Independent agents', () => team([[['worker', 'Agent A'], ['worker', 'Agent B'], ['worker', 'Agent C']]], 'depends')],
   ['Custom hierarchy', () => team([[['custom', 'Root']]], 'parent')],
 ];
 
@@ -63,9 +64,9 @@ export function autoLayout(d: Diagram) {
   }
   const layers: CanvasNode[][] = [];
   for (const n of [...items].sort((a, b) => a.x - b.x)) (layers[depth.get(n.id)!] ??= []).push(n);
-  layers.forEach((layer, r) => layer?.forEach((n, i) => {
-    n.x = Math.round(((i - (layer.length - 1) / 2) * (NODE_W + 40)) / GRID) * GRID;
-    n.y = r * (NODE_H + 60);
+  layers.forEach((layer, r) => layer?.sort((a, b) => a.y - b.y).forEach((n, i) => {
+    n.x = r * (NODE_W + 80);
+    n.y = Math.round(((i - (layer.length - 1) / 2) * (NODE_H + 40)) / GRID) * GRID;
     n.parentId = undefined;
   }));
 }
@@ -79,6 +80,20 @@ export function hiddenNodes(d: Diagram): Set<string> {
     for (const n of next) if (!hidden.has(n)) { hidden.add(n); queue.push(n); }
   }
   return hidden;
+}
+
+/** Turns a task list saved by the former Workflows screen into a diagram. */
+export function fromWorkflow(w: Workflow): Diagram {
+  const d: Diagram = {
+    id: w.id, name: w.name, pan: { x: 80, y: 300 }, zoom: 1,
+    nodes: w.tasks.map((t) => node(t.kind === 'shell' ? 'terminal' : 'worker', t.title, 0, 0, {
+      id: t.id, profileId: t.profileId, project: t.cwd, retries: t.retries, expect: t.expect, timeoutMin: t.timeoutMin,
+      ...(t.kind === 'shell' ? { command: t.input } : { prompt: t.input }),
+    })),
+    edges: w.tasks.flatMap((t) => t.deps.map((dep) => ({ id: uid(), from: dep, to: t.id, kind: 'depends' as const }))),
+  };
+  autoLayout(d);
+  return d;
 }
 
 /** Only nodes with a prompt or a command execute; only "depends" edges order them. */
@@ -95,7 +110,7 @@ export function toWorkflow(d: Diagram): Workflow {
     id: d.id, name: d.name,
     tasks: runnable.map((n) => ({
       id: n.id, title: n.name, kind: n.command?.trim() ? 'shell' : 'agent', profileId: n.profileId,
-      input: (n.command?.trim() || n.prompt)!, cwd: n.project, deps: [...new Set(depsOf(n.id))], retries: 0,
+      input: (n.command?.trim() || n.prompt)!, cwd: n.project, deps: [...new Set(depsOf(n.id))], retries: n.retries ?? 0, expect: n.expect, timeoutMin: n.timeoutMin,
     })),
   };
 }

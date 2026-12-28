@@ -248,6 +248,9 @@ export interface WorkflowRun {
 export type NodeKind = 'project' | 'orchestrator' | 'manager' | 'worker' | 'terminal' | 'researcher' | 'testing' | 'git' | 'workflow' | 'custom' | 'group';
 
 export interface CanvasNode {
+  retries?: number;
+  expect?: string;
+  timeoutMin?: number;
   id: string;
   kind: NodeKind;
   name: string;

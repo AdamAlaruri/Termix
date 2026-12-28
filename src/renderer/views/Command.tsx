@@ -1,4 +1,5 @@
 // Dashboard, terminal table, resources, communication network and focus mode.
+import { Icon } from '../ui/icons';
 import { useEffect, useMemo, useState } from 'react';
 import type { Agent } from '../../shared/types';
 import * as agentsApi from '../agents';
@@ -123,7 +124,7 @@ const panels: Record<string, [string, () => React.ReactNode]> = {
   memory: ['Memory usage', () => <><div className="big">{bytes(metrics.samples.at(-1)?.total.mem ?? 0)}</div><Spark values={metrics.samples.map((s) => s.total.mem)} /></>],
   project: ['Project information', () => <>{[...new Set(rows().map((r) => r.project))].map((p) => <div className="list-row" key={p}><span className="ellipsis">{store.shortPath(p)}</span><span className="spacer" /><span className="muted">{rows().filter((r) => r.project === p).length} terminals</span></div>)}</>],
   notifications: ['Notifications', () => <>{data.inbox.filter((i) => !i.dismissed).slice(0, 8).map((i) => <div className="list-row" key={i.id} onClick={() => i.surfaceId && store.selectSurface(i.surfaceId)}><span className={`tag ${i.category}`}>{i.category}</span><span className="ellipsis">{i.title}: {i.body}</span></div>)}</>],
-  workflows: ['Workflow execution', () => <>{data.runs.slice(0, 6).map((r) => <div className="list-row" key={r.id} onClick={() => { state.view = 'workflows'; emit(false); }}><span className={`tag ${r.status}`}>{r.status}</span><span className="ellipsis">{r.name}</span><span className="spacer" /><span className="muted">{Object.values(r.tasks).filter((t) => t.status === 'succeeded').length}/{Object.keys(r.tasks).length}</span></div>)}{!data.runs.length && <div className="empty">No runs.</div>}</>],
+  workflows: ['Workflow execution', () => <>{data.runs.slice(0, 6).map((r) => <div className="list-row" key={r.id} onClick={() => { state.view = 'canvas'; emit(false); }}><span className={`tag ${r.status}`}>{r.status}</span><span className="ellipsis">{r.name}</span><span className="spacer" /><span className="muted">{Object.values(r.tasks).filter((t) => t.status === 'succeeded').length}/{Object.keys(r.tasks).length}</span></div>)}{!data.runs.length && <div className="empty">No runs.</div>}</>],
   build: ['Build and test status', () => {
     const list = data.runs.flatMap((r) => r.workflow.tasks.filter((t) => /build|test/i.test(t.title)).map((t) => ({ r, t, state: r.tasks[t.id] }))).slice(0, 8);
     return <>{list.map((x) => <div className="list-row" key={`${x.r.id}${x.t.id}`}><span className={`tag ${x.state.status}`}>{x.state.status}</span><span>{x.t.title}</span><span className="spacer" /><span className="muted">{clock(x.r.started)}</span></div>)}{!list.length && <div className="empty">Shows workflow tasks whose name contains “build” or “test”.</div>}</>;
@@ -157,8 +158,8 @@ export function Dashboard() {
           >
             <header draggable onDragStart={(e) => e.dataTransfer.setData('text/panel', p.id)}>
               <b>{panels[p.kind][0]}</b><span className="spacer" />
-              <Btn title="Change width" onClick={() => set(list.map((x) => (x.id === p.id ? { ...x, span: (x.span % 3) + 1 } : x)))}>↔</Btn>
-              <Btn title="Remove" onClick={() => set(list.filter((x) => x.id !== p.id))}>×</Btn>
+              <Btn title="Change width" onClick={() => set(list.map((x) => (x.id === p.id ? { ...x, span: (x.span % 3) + 1 } : x)))}><Icon name="arrow-both" size={14} /></Btn>
+              <Btn title="Remove" onClick={() => set(list.filter((x) => x.id !== p.id))}><Icon name="close" size={14} /></Btn>
             </header>
             <div className="panel-body">{panels[p.kind][1]()}</div>
           </section>
@@ -247,7 +248,7 @@ export function Network() {
   return (
     <View title="Communication network" actions={<Btn onClick={(e) => menu(e, names.map((n) => ({
       label: n, sub: names.filter((m) => m !== n).map((m) => ({ label: `→ ${m}`, run: () => { data.links.push({ id: uid(), from: n, to: m }); save('links'); } })),
-    })))}>Add manual link ▾</Btn>}>
+    })))}>Add manual link <Icon name="down" size={12} /></Btn>}>
       <svg className="network" viewBox="0 0 800 520">
         {edges.map((e) => {
           const a = pos(e.from), b = pos(e.to);

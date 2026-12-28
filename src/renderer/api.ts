@@ -131,7 +131,7 @@ async function handle(command: string, p: Params): Promise<unknown> {
       return 'ok';
     }
     case 'workflow': {
-      if (p.words[0] === 'list') return data.workflows.map((x) => ({ id: x.id, name: x.name, tasks: x.tasks.length }));
+      if (p.words[0] === 'list') return data.diagrams.map((x) => ({ id: x.id, name: x.name, tasks: x.nodes.filter((n) => n.prompt || n.command).length }));
       if (p.words[0] === 'runs') return data.runs.map((r) => ({ id: r.id, name: r.name, status: r.status }));
       // Starting a workflow runs commands, so it stays a click in the app.
       if (p.words[0] === 'cancel') { await svc('workflowCancel', p.words[1]); return 'ok'; }

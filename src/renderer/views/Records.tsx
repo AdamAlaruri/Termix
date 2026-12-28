@@ -1,4 +1,5 @@
 // Agent inbox, activity timeline, terminal history search and snapshots.
+import { Icon } from '../ui/icons';
 import { useEffect, useState } from 'react';
 import type { InboxItem } from '../../shared/types';
 import * as agentsApi from '../agents';
@@ -157,7 +158,7 @@ export function History() {
       {error && <p className="hint pad">{error}</p>}
       <VirtualList items={hits} height={28} empty="No matching lines." render={(h) => (
         <div className="list-row history" onDoubleClick={() => store.ownerOf(h.surfaceId) && store.selectSurface(h.surfaceId)} title={h.text}>
-          <button className="star" title="Bookmark" onClick={() => svc('bookmark', h.id, !h.bookmarked).then(load)}>{h.bookmarked ? '★' : '☆'}</button>
+          <button className="star" title="Bookmark" onClick={() => svc('bookmark', h.id, !h.bookmarked).then(load)}><Icon name={h.bookmarked ? 'star-full' : 'star-empty'} size={14} /></button>
           <span className="muted">{clock(h.time)}</span><span className={`tag ${h.kind}`}>{h.kind}</span>
           <span className="ellipsis mono">{h.text}</span><span className="spacer" /><span className="muted">{store.shortPath(h.project)}</span>
         </div>

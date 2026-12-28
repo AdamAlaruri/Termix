@@ -1,4 +1,5 @@
 // File explorer and lightweight editor.
+import { FileIcon, Icon } from '../ui/icons';
 import { autocompletion } from '@codemirror/autocomplete';
 import { css } from '@codemirror/lang-css';
 import { html } from '@codemirror/lang-html';
@@ -165,7 +166,7 @@ function Tree({ dir, depth }: { dir: string; depth: number }) {
           }}
           onContextMenu={(ev) => menu(ev, entryMenu(e))}
         >
-          <span className="tree-icon">{e.dir ? (expanded.has(e.path) ? '▾' : '▸') : base(e.name).split('.').pop()!.slice(0, 3)}</span>
+          <span className="tree-icon">{e.dir ? <Icon name={expanded.has(e.path) ? 'chevron-down' : 'chevron-right'} /> : <FileIcon name={e.name} />}</span>
           <span className="ellipsis">{e.name}</span>
           {mark && <span className="mark">{mark}</span>}
         </div>
@@ -210,15 +211,15 @@ export function Files() {
         <div className="tree" onContextMenu={(e) => menu(e, entryMenu({ name: base(active), path: active, dir: true }))}>
           <input placeholder="Find file" value={query} onChange={(e) => setQuery(e.target.value)} />
           {query
-            ? found.map((f) => <div key={f.path} className="tree-row" onClick={() => !f.dir && open(f.path).catch(report)}><span className="ellipsis">{f.name}</span></div>)
+            ? found.map((f) => <div key={f.path} className="tree-row" onClick={() => !f.dir && open(f.path).catch(report)}><span className="tree-icon"><FileIcon name={f.name} /></span><span className="ellipsis">{f.name}</span></div>)
             : <Tree dir={active} depth={0} />}
         </div>
         <div className="editor">
           <div className="editor-tabs">
             {docs.map((d) => (
               <div key={d.path} className={`tab ${d.path === current ? 'active' : ''}`} title={d.path} onClick={() => { current = d.path; emit(false); }}>
-                <span className="ellipsis">{base(d.path)}{d.text !== d.saved ? ' •' : ''}</span>
-                <button className="tab-close" onClick={(e) => { e.stopPropagation(); close(d); }}>×</button>
+                <FileIcon name={base(d.path)} /><span className="ellipsis">{base(d.path)}{d.text !== d.saved ? ' •' : ''}</span>
+                <button className="tab-close" onClick={(e) => { e.stopPropagation(); close(d); }}><Icon name="close" size={14} /></button>
               </div>
             ))}
             <span className="spacer" />

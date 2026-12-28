@@ -93,3 +93,7 @@ partial or untested, [docs/API.md](docs/API.md) and [docs/PLUGINS.md](docs/PLUGI
 
 Terminal processes now keep running after the window closes. Settings → "Quit and end all sessions" ends them.
 Terminal output is saved to a local searchable history; turn it off in Settings.
+
+## Icons
+
+Interface icons: [Codicons](https://github.com/microsoft/vscode-codicons) by Microsoft, CC BY 4.0. File icons: Seti UI, MIT ([assets/seti](assets/seti/LICENSE.txt)).

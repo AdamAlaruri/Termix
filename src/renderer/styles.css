@@ -228,7 +228,7 @@ label.inline { display: inline-flex; align-items: center; gap: 5px; }
 label.inline.block { display: flex; }
 .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; flex: none; }
 .card header { display: flex; align-items: center; gap: 4px; }
-.list-row { display: flex; align-items: center; gap: 8px; min-height: 28px; height: 100%; padding: 2px 8px; border-bottom: 1px solid var(--line); flex: none; }
+.list-row { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 2px 8px; border-bottom: 1px solid var(--line); flex: none; }
 .list-row:hover { background: var(--hover); }
 .picked { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .group-title { font-weight: 600; padding: 8px 4px 2px; }
@@ -345,3 +345,34 @@ body.tab-drag webview { pointer-events: none; }
 .dropzone.down { left: 22%; right: 22%; bottom: 0; height: 25%; }
 .loading { height: 2px; flex: none; background: linear-gradient(90deg, transparent, var(--accent), transparent); background-size: 40% 100%; animation: loading 1s linear infinite; }
 @keyframes loading { from { background-position: -60% 0; } to { background-position: 160% 0; } }
+
+.vlist .list-row { height: 100%; }
+.codicon { vertical-align: text-bottom; }
+.rail button .codicon { vertical-align: middle; }
+.seti, .tree-icon .seti { font: 20px/22px seti; width: 18px; flex: none; text-align: center; }
+@font-face { font-family: seti; src: url('seti.woff') format('woff'); }
+.tree-icon .codicon { vertical-align: middle; }
+.divider { width: 1px; height: 18px; background: var(--line); }
+.view-head .view-actions { flex: 1; }
+.edge { stroke-width: 2; }
+.edge.depends { stroke: var(--text-3); }
+.edge.parent { stroke-dasharray: 5 5; }
+.node { justify-content: center; gap: 3px; border-left-width: 4px; }
+.node-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.node-title .codicon { color: var(--node); }
+.node-text { font-size: 11px; color: var(--text-2); }
+.node-text.missing { color: #e3a44a; }
+.node .status { display: flex; align-items: center; gap: 4px; }
+.port.in { left: -6px; top: calc(50% - 5px); opacity: 1; cursor: default; }
+.port.out { right: -9px; top: calc(50% - 9px); width: 18px; height: 18px; display: grid; place-items: center; opacity: 1; cursor: pointer; font-style: normal; }
+.port.out:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+.canvas-empty { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; white-space: nowrap; }
+.canvas-empty p { color: var(--text-2); }
+.inspector { width: 310px; }
+.inspector.runs { width: 380px; }
+.inspector textarea.instructions { min-height: 110px; }
+.inspector summary { color: var(--text-2); font-size: 12px; margin: 4px 0; }
+.inspector details[open] { display: flex; flex-direction: column; gap: 8px; }
+.segmented { display: flex; background: var(--chip); border-radius: 7px; padding: 2px; gap: 2px; }
+.segmented button { flex: 1; padding: 4px; border-radius: 5px; font-size: 12px; color: var(--text-2); }
+.segmented button.on { background: var(--menu); color: var(--text); }

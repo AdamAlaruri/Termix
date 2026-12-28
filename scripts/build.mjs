@@ -20,4 +20,7 @@ await Promise.all([
 fs.copyFileSync('src/renderer/index.html', 'dist/index.html');
 fs.copyFileSync('src/renderer/styles.css', 'dist/styles.css');
 if (fs.existsSync('assets/icon.png')) fs.copyFileSync('assets/icon.png', 'dist/icon.png');
+fs.copyFileSync('node_modules/@vscode/codicons/dist/codicon.css', 'dist/codicon.css');
+fs.copyFileSync('node_modules/@vscode/codicons/dist/codicon.ttf', 'dist/codicon.ttf');
+fs.copyFileSync('assets/seti/seti.woff', 'dist/seti.woff');
 console.log('built dist/');

@@ -8,22 +8,22 @@ import { Files } from './Files';
 import { Git } from './Git';
 import { Activity, History, Inbox, Snapshots } from './Records';
 import { Profiles, SettingsView } from './Settings';
-import { Workflows } from './Workflows';
+import { Icon } from '../ui/icons';
 
 export const views: Record<string, () => React.ReactNode> = {
-  canvas: Canvas, workflows: Workflows, dashboard: Dashboard, terminals: Terminals, resources: Resources, network: Network,
+  canvas: Canvas, dashboard: Dashboard, terminals: Terminals, resources: Resources, network: Network,
   inbox: Inbox, focus: Focus, activity: Activity, history: History, snapshots: Snapshots, files: Files, git: Git, profiles: Profiles, settings: SettingsView,
 };
 
 const sections: [string, string, [string, string][]][] = [
-  ['Workspace', '▣', [['workspace', 'Terminals']]],
-  ['Canvas', '⬡', [['canvas', 'Diagrams'], ['workflows', 'Workflows'], ['profiles', 'Agent profiles']]],
-  ['Command Center', '◫', [['dashboard', 'Dashboard'], ['terminals', 'Table'], ['resources', 'Resources'], ['network', 'Network']]],
-  ['Agent Inbox', '✉', [['inbox', 'Inbox'], ['focus', 'Focus mode']]],
-  ['Activity', '≡', [['activity', 'Timeline']]],
-  ['History', '⟲', [['history', 'Search'], ['snapshots', 'Snapshots']]],
-  ['Projects', '▤', [['files', 'Files'], ['git', 'Git']]],
-  ['Settings', '⚙', [['settings', 'Settings']]],
+  ['Workspace', 'terminal', [['workspace', 'Terminals']]],
+  ['Workflows', 'type-hierarchy', [['canvas', 'Workflow map'], ['profiles', 'Agent profiles']]],
+  ['Command Center', 'dashboard', [['dashboard', 'Dashboard'], ['terminals', 'Table'], ['resources', 'Resources'], ['network', 'Network']]],
+  ['Agent Inbox', 'inbox', [['inbox', 'Inbox'], ['focus', 'Focus mode']]],
+  ['Activity', 'pulse', [['activity', 'Timeline']]],
+  ['History', 'history', [['history', 'Search'], ['snapshots', 'Snapshots']]],
+  ['Projects', 'files', [['files', 'Files'], ['git', 'Git']]],
+  ['Settings', 'settings-gear', [['settings', 'Settings']]],
 ];
 
 export function show(view: string) {
@@ -39,11 +39,11 @@ export function Rail() {
     <nav className="rail">
       {sections.map(([name, icon, items]) => (
         <button key={name} title={name} className={items.some((i) => i[0] === state.view) ? 'on' : ''} onClick={() => show(items[0][0])}>
-          {icon}{name === 'Agent Inbox' && waiting > 0 && <span className="dot-count">{waiting}</span>}
+          <Icon name={icon} size={22} />{name === 'Agent Inbox' && waiting > 0 && <span className="dot-count">{waiting}</span>}
         </button>
       ))}
       <span className="spacer" />
-      <button title="Command palette" onClick={() => run('palette.commands')}>⌘</button>
+      <button title="Command palette" onClick={() => run('palette.commands')}><Icon name="search" size={20} /></button>
     </nav>
   );
 }

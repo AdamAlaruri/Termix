@@ -107,7 +107,7 @@ export const commands: Command[] = [
   { id: 'theme.toggle', title: 'Toggle Light / Dark Theme', run: () => store.updateSettings({ theme: state.settings.theme === 'light' ? 'dark' : 'light' }) },
   { id: 'settings.open', title: 'Open Settings', run: () => show('settings') },
   ...([
-    ['workspace', 'Terminals'], ['canvas', 'Canvas'], ['workflows', 'Workflows'], ['profiles', 'Agent Profiles'], ['dashboard', 'Dashboard'], ['terminals', 'Terminal Table'],
+    ['workspace', 'Terminals'], ['canvas', 'Workflows'], ['profiles', 'Agent Profiles'], ['dashboard', 'Dashboard'], ['terminals', 'Terminal Table'],
     ['resources', 'Resources'], ['network', 'Communication Network'], ['inbox', 'Agent Inbox'], ['focus', 'Focus Mode'], ['activity', 'Activity Timeline'],
     ['history', 'Search Terminal History'], ['snapshots', 'Snapshots'], ['files', 'Files'], ['git', 'Git'],
   ] as const).map(([view, title]) => ({ id: `view.${view}`, title: `Show ${title}`, run: () => show(view) })),
