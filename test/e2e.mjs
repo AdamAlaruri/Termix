@@ -257,15 +257,12 @@ await check('menus, settings and light theme', async () => {
   await shot('context-menu');
   await page.click('.menu >> text=Teal');
   await page.keyboard.press('Control+,');
-  await page.waitForSelector('.settings');
-  await page.selectOption('.settings select >> nth=0', 'light');
+  await page.click('.settings-nav >> text=Appearance');
+  await page.click('.segmented >> text=Light');
   await shot('settings-light');
-  await page.click('text=Done');
-  await shot('light');
-  await page.keyboard.press('Control+,');
-  await page.selectOption('.settings select >> nth=0', 'dark');
-  await page.click('text=Done');
+  await page.click('.segmented >> text=Dark');
   await shot('dark');
+  await page.click('.rail button[title="Workspace"]');
 });
 
 let before;

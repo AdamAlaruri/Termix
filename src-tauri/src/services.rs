@@ -267,6 +267,36 @@ fn app_stats() -> Value {
     Value::Array(out)
 }
 
+/// The machine-wide sampler: a PowerShell loop that answers one line per line written to it.
+static SAMPLER: std::sync::Mutex<Option<(std::process::Child, std::io::BufReader<std::process::ChildStdout>)>> = std::sync::Mutex::new(None);
+
+fn system_stats() -> Value {
+    use base64::Engine;
+    use std::io::{BufRead, Write};
+    let mut slot = SAMPLER.lock().unwrap();
+    if let Some((child, _)) = slot.as_mut() {
+        if child.stdin.as_mut().map_or(true, |i| i.write_all(b"\n").is_err()) { *slot = None; }
+    }
+    if slot.is_none() {
+        let script: Vec<u8> = include_str!("../../src/shared/sysstats.ps1").encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let spawned = Command::new("powershell.exe")
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", &base64::engine::general_purpose::STANDARD.encode(script)])
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
+            .creation_flags(NO_WINDOW).spawn();
+        let Ok(mut child) = spawned else { return Value::Null };
+        let Some(out) = child.stdout.take() else { return Value::Null };
+        *slot = Some((child, std::io::BufReader::new(out)));
+    }
+    let mut line = String::new();
+    let read = slot.as_mut().map_or(0, |(_, out)| out.read_line(&mut line).unwrap_or(0));
+    if read == 0 { *slot = None; return Value::Null; }
+    serde_json::from_str(&line).unwrap_or(Value::Null)
+}
+
+fn stop_system_stats() {
+    if let Some((mut child, _)) = SAMPLER.lock().unwrap().take() { let _ = child.kill(); let _ = child.wait(); }
+}
+
 pub fn svc(app: &App, handle: &tauri::AppHandle, method: &str, a: &[Value]) -> R {
     let arg = |i: usize| a.get(i).cloned().unwrap_or(Value::Null);
     let text = |i: usize| a.get(i).and_then(Value::as_str).unwrap_or_default();
@@ -348,6 +378,8 @@ pub fn svc(app: &App, handle: &tauri::AppHandle, method: &str, a: &[Value]) -> R
             done(Command::new("taskkill").args(["/pid", &pid.to_string(), "/t", "/f"]).creation_flags(NO_WINDOW).output().map(drop))
         }
         "appStats" => Ok(app_stats()),
+        "systemStats" => Ok(system_stats()),
+        "systemStatsStop" => { stop_system_stats(); none }
         "exportJson" => {
             let file = handle.dialog().file().set_file_name(text(0)).add_filter("JSON", &["json"]).blocking_save_file();
             match file { Some(f) => { fs::write(f.to_string(), serde_json::to_string_pretty(&arg(1)).map_err(e)?).map_err(e)?; Ok(true.into()) } None => Ok(false.into()) }

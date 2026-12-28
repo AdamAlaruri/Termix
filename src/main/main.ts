@@ -61,8 +61,8 @@ async function start() {
   const settings = store.settings();
   nativeTheme.themeSource = settings.theme;
   const chrome = () => (nativeTheme.shouldUseDarkColors
-    ? { color: '#272823', symbolColor: '#e8e8e6' }
-    : { color: '#ffffff', symbolColor: '#1f1f1f' });
+    ? { color: '#222120' }
+    : { color: '#fbfbfb' });
 
   Menu.setApplicationMenu(null);
   win = new BrowserWindow({
@@ -74,7 +74,6 @@ async function start() {
     backgroundColor: chrome().color,
     icon: path.join(__dirname, 'icon.png'),
     titleBarStyle: 'hidden',
-    titleBarOverlay: { ...chrome(), height: 32 },
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -85,7 +84,14 @@ async function start() {
     },
   });
   restoreBounds(win, path.join(dir, 'window.json'));
-  nativeTheme.on('updated', () => win.setTitleBarOverlay({ ...chrome(), height: 32 }));
+
+  // The renderer draws the window controls.
+  ipcMain.on('window:minimize', () => win.minimize());
+  ipcMain.on('window:toggle-maximize', () => (win.isMaximized() ? win.unmaximize() : win.maximize()));
+  ipcMain.on('window:close', () => win.close());
+  ipcMain.handle('window:is-maximized', () => win.isMaximized());
+  win.on('maximize', () => send('window:maximized', true));
+  win.on('unmaximize', () => send('window:maximized', false));
 
   // The app UI never navigates; browser panes are locked down.
   win.webContents.on('will-navigate', (e) => e.preventDefault());

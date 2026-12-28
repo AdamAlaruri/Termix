@@ -91,6 +91,8 @@ export const commands: Command[] = [
   { id: 'pane.zoom', title: 'Zoom Pane', run: () => store.toggleZoom() },
   { id: 'pane.flash', title: 'Flash Focused Pane', run: () => { state.flash[store.focusedSurface().id] = Date.now(); emit(false); } },
   { id: 'sidebar.toggle', title: 'Toggle Sidebar', run: () => { state.sidebarVisible = !state.sidebarVisible; emit(); } },
+  { id: 'search.open', title: 'Search Everything', hidden: true, run: () => overlay('search') },
+  { id: 'workspace.star', title: 'Star or Unstar Workspace', run: () => store.toggleStar(state.activeWorkspace) },
   { id: 'palette.commands', title: 'Command Palette', hidden: true, run: () => overlay('palette') },
   { id: 'palette.workspaces', title: 'Go to Workspace…', run: () => overlay('switcher') },
   { id: 'notifications.show', title: 'Show Notifications', run: () => overlay('notifications') },

@@ -9,6 +9,7 @@ import * as metrics from '../metrics';
 import * as store from '../store';
 import { emit, state, useStore } from '../store';
 import { svc } from '../svc';
+import { Spark } from './Resources';
 import { bytes, Btn, clock, confirm, duration, menu, report, View } from './common';
 
 interface Row {
@@ -33,7 +34,7 @@ function rows(): Row[] {
 
 function useTick(ms = 2000) {
   const [, set] = useState(0);
-  useEffect(() => { const t = setInterval(() => set((n) => n + 1), ms); return () => clearInterval(t); }, [ms]);
+  useEffect(() => { const t = setInterval(() => { if (!document.hidden) set((n) => n + 1); }, ms); return () => clearInterval(t); }, [ms]);
 }
 
 function TerminalTable({ compact }: { compact?: boolean }) {
@@ -80,11 +81,6 @@ function TerminalTable({ compact }: { compact?: boolean }) {
   );
 }
 
-function Spark({ values }: { values: number[] }) {
-  const max = Math.max(1, ...values);
-  return <svg className="spark" viewBox="0 0 200 40" preserveAspectRatio="none"><polyline points={values.map((v, i) => `${(i / Math.max(1, values.length - 1)) * 200},${38 - (v / max) * 36}`).join(' ')} /></svg>;
-}
-
 function AgentList({ filter = () => true }: { filter?: (a: Agent) => boolean }) {
   const list = [...agentsApi.agents.values()].filter(filter);
   const tree = (parent: string | undefined, depth: number): React.ReactNode[] => list.filter((a) => a.parentId === parent).flatMap((a) => [
@@ -122,7 +118,11 @@ const panels: Record<string, [string, () => React.ReactNode]> = {
   servers: ['Running development servers', () => <>{devServers().map((s) => <div className="list-row" key={`${s.id}:${s.port}`} onClick={() => { state.view = 'workspace'; store.splitPane('right', 'browser', { url: `http://localhost:${s.port}` }); }}>localhost:{s.port}<span className="spacer" /><span className="muted">{store.ownerOf(s.id) ? store.surfaceTitle(store.ownerOf(s.id)!.surfaces[s.id]) : ''}</span></div>)}{!devServers().length && <div className="empty">No listening ports.</div>}</>],
   cpu: ['CPU usage', () => <><div className="big">{(metrics.samples.at(-1)?.total.cpu ?? 0).toFixed(1)}%</div><Spark values={metrics.samples.map((s) => s.total.cpu)} /></>],
   memory: ['Memory usage', () => <><div className="big">{bytes(metrics.samples.at(-1)?.total.mem ?? 0)}</div><Spark values={metrics.samples.map((s) => s.total.mem)} /></>],
-  project: ['Project information', () => <>{[...new Set(rows().map((r) => r.project))].map((p) => <div className="list-row" key={p}><span className="ellipsis">{store.shortPath(p)}</span><span className="spacer" /><span className="muted">{rows().filter((r) => r.project === p).length} terminals</span></div>)}</>],
+  project: ['Project information', () => {
+    const count = new Map<string, number>();
+    for (const r of rows()) count.set(r.project, (count.get(r.project) ?? 0) + 1);
+    return <>{[...count].map(([p, n]) => <div className="list-row" key={p}><span className="ellipsis">{store.shortPath(p)}</span><span className="spacer" /><span className="muted">{n} terminals</span></div>)}</>;
+  }],
   notifications: ['Notifications', () => <>{data.inbox.filter((i) => !i.dismissed).slice(0, 8).map((i) => <div className="list-row" key={i.id} onClick={() => i.surfaceId && store.selectSurface(i.surfaceId)}><span className={`tag ${i.category}`}>{i.category}</span><span className="ellipsis">{i.title}: {i.body}</span></div>)}</>],
   workflows: ['Workflow execution', () => <>{data.runs.slice(0, 6).map((r) => <div className="list-row" key={r.id} onClick={() => { state.view = 'canvas'; emit(false); }}><span className={`tag ${r.status}`}>{r.status}</span><span className="ellipsis">{r.name}</span><span className="spacer" /><span className="muted">{Object.values(r.tasks).filter((t) => t.status === 'succeeded').length}/{Object.keys(r.tasks).length}</span></div>)}{!data.runs.length && <div className="empty">No runs.</div>}</>],
   build: ['Build and test status', () => {
@@ -172,48 +172,6 @@ export function Dashboard() {
 export function Terminals() {
   useTick();
   return <View title="Terminals and agents"><TerminalTable /><h2>Agent hierarchy</h2><AgentList /></View>;
-}
-
-export function Resources() {
-  useStore();
-  useTick();
-  const [app, setApp] = useState<{ type: string; pid: number; cpu: number; mem: number }[]>([]);
-  useEffect(() => {
-    const load = () => svc<typeof app>('appStats').then(setApp);
-    load();
-    const t = setInterval(load, 3000);
-    return () => clearInterval(t);
-  }, []);
-  const owned = Object.values(state.meta).flatMap((m) => m.procs.map((p) => p.pid));
-  const latest = metrics.samples.at(-1);
-  return (
-    <View title="Resources">
-      <div className="dashboard">
-        <section className="card"><header><b>Terminal processes: CPU</b></header><div className="big">{(latest?.total.cpu ?? 0).toFixed(1)}%</div><Spark values={metrics.samples.map((s) => s.total.cpu)} /></section>
-        <section className="card"><header><b>Terminal processes: memory</b></header><div className="big">{bytes(latest?.total.mem ?? 0)}</div><Spark values={metrics.samples.map((s) => s.total.mem)} /></section>
-        <section className="card"><header><b>Termix itself</b></header><div className="big">{bytes(app.reduce((n, p) => n + p.mem, 0))}</div><span className="muted">{app.length} processes, {app.reduce((n, p) => n + p.cpu, 0).toFixed(1)}% CPU (session host not included)</span></section>
-      </div>
-      <h2>By project</h2>
-      {Object.entries(latest?.projects ?? {}).sort((a, b) => b[1].mem - a[1].mem).map(([p, v]) => (
-        <div className="list-row" key={p}><span className="ellipsis">{store.shortPath(p)}</span><span className="spacer" /><span>{v.cpu.toFixed(1)}%</span><span>{bytes(v.mem)}</span><Spark values={metrics.samples.map((s) => s.projects[p]?.mem ?? 0)} /></div>
-      ))}
-      <h2>Processes</h2>
-      <table className="table">
-        <thead><tr><th>PID</th><th>Parent</th><th>Name</th><th>Command</th><th>Terminal</th><th>CPU</th><th>Memory</th><th /></tr></thead>
-        <tbody>
-          {Object.entries(state.meta).flatMap(([id, m]) => m.procs.map((p) => ({ ...p, id }))).sort((a, b) => b.cpu - a.cpu || b.mem - a.mem).map((p) => (
-            <tr key={p.pid}>
-              <td>{p.pid}</td><td>{p.ppid}</td><td>{p.name}</td><td className="clip" title={p.cmd}>{p.cmd}</td>
-              <td onClick={() => store.selectSurface(p.id)}>{store.ownerOf(p.id) ? store.surfaceTitle(store.ownerOf(p.id)!.surfaces[p.id]) : ''}</td>
-              <td>{p.cpu.toFixed(1)}%</td><td>{bytes(p.mem)}</td>
-              <td><Btn danger onClick={() => confirm('End process?', `${p.name} (PID ${p.pid}) and its child processes will be ended. Unsaved work in it is lost.`, () => svc('killProcess', p.pid, owned).catch(report))}>End</Btn></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <p className="hint">Measured from Windows process counters every few seconds. CPU is a share of all cores. Memory is working set, which counts shared pages in each process.</p>
-    </View>
-  );
 }
 
 export function Network() {

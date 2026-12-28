@@ -1,5 +1,6 @@
 // App state and the actions that change it.
 import { useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import {
   Boot, defaultSettings, GitMeta, LayoutNode, Notification, PaneNode, Settings, Shell, Surface, SurfaceKind,
   SurfaceMeta, Workspace,
@@ -9,6 +10,7 @@ import { addInbox } from './data';
 import type { NoteCategory } from '../shared/types';
 import * as layout from './layout';
 import { uid } from './layout';
+import { sectionOf } from './sections';
 
 export interface MenuItem {
   label?: string;
@@ -32,7 +34,7 @@ export const state = {
   git: {} as Record<string, GitMeta>,
   agentState: {} as Record<string, string>,
   windowFocused: true,
-  overlay: null as null | 'palette' | 'switcher' | 'notifications' | 'settings',
+  overlay: null as null | 'palette' | 'switcher' | 'search' | 'notifications',
   menu: null as null | { x: number; y: number; items: MenuItem[] },
   prompt: null as null | { title: string; value?: string; detail?: string; ok: (value: string) => void },
   find: null as null | string,
@@ -50,9 +52,23 @@ let version = 0;
 const listeners = new Set<() => void>();
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
+let section = sectionOf(state.view);
+const broadcast = () => listeners.forEach((l) => l());
+
+/** The blur transition belongs to moving between major sections only; everything else renders at once. */
+function render() {
+  const next = sectionOf(state.view);
+  const changed = next !== section;
+  section = next;
+  if (!changed || typeof document === 'undefined' || !document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return broadcast();
+  const root = document.documentElement;
+  root.classList.add('switching');
+  document.startViewTransition(() => flushSync(broadcast)).finished.finally(() => root.classList.remove('switching'));
+}
+
 export function emit(persist = true) {
   version++;
-  listeners.forEach((l) => l());
+  render();
   if (persist && state.ready) {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveSession, 400);
@@ -110,13 +126,30 @@ export const paneOf = (w: Workspace, surfaceId: string) => layout.panes(w.root).
 export const focusedPane = (w = active()) => layout.panes(w.root).find((p) => p.id === w.focusedPane) ?? layout.panes(w.root)[0];
 export const focusedSurface = (w = active()): Surface => w.surfaces[focusedPane(w).active];
 
+/** A path as shown in the interface: relative to the home folder. The real path is never changed. */
 export function shortPath(p?: string) {
   if (!p) return '';
-  return state.home && p.toLowerCase().startsWith(state.home.toLowerCase()) ? `~${p.slice(state.home.length)}` : p;
+  const home = state.home.toLowerCase();
+  if (!home || !(p.toLowerCase() === home || p.toLowerCase().startsWith(`${home}\\`))) return p;
+  return p.slice(state.home.length + 1) || 'Home';
+}
+
+/** The last part of a path, used as a project's name. */
+export function folderName(p?: string) {
+  if (!p) return '';
+  const trimmed = p.replace(/[\\/]+$/, '');
+  if (trimmed === '~' || trimmed.toLowerCase() === state.home.toLowerCase()) return 'Home';
+  return trimmed.split(/[\\/]/).pop() || p;
+}
+
+/** Shells often report their directory as the title ("user@host: ~/x"); show the folder's name instead. */
+function cleanTitle(title: string) {
+  const path = title.replace(/^[^\s\\/]+@[^\s:]+:\s*/, '');
+  return /^(~($|[\\/])|[A-Za-z]:[\\/]|\/)/.test(path) && !/\.exe$/i.test(path) ? folderName(path) : title;
 }
 
 export function surfaceTitle(s: Surface) {
-  return s.customTitle || s.title || (s.kind === 'browser' ? 'New tab' : shortPath(s.cwd) || 'Terminal');
+  return s.customTitle || cleanTitle(s.title) || (s.kind === 'browser' ? 'New tab' : folderName(s.cwd) || 'Terminal');
 }
 
 export function workspaceTitle(w: Workspace) {
@@ -181,12 +214,25 @@ export function moveWorkspace(id: string, to: number) {
   emit();
 }
 
+/** Starred workspaces come first, then pinned ones. The list order is what the sidebar and Ctrl+1…9 use. */
+function regroup() {
+  const rank = (w: Workspace) => (w.starred ? 0 : w.pinned ? 1 : 2);
+  state.workspaces = [...state.workspaces].sort((a, b) => rank(a) - rank(b));
+}
+
 export function togglePin(id: string) {
   const w = workspace(id);
   if (!w) return;
   w.pinned = !w.pinned;
-  // Pinned workspaces stay above the rest.
-  state.workspaces = [...state.workspaces.filter((x) => x.pinned), ...state.workspaces.filter((x) => !x.pinned)];
+  regroup();
+  emit();
+}
+
+export function toggleStar(id: string) {
+  const w = workspace(id);
+  if (!w) return;
+  w.starred = !w.starred;
+  regroup();
   emit();
 }
 
@@ -373,8 +419,8 @@ export function notify(surfaceId: string, body: string, title?: string, category
   state.notifications.length = Math.min(state.notifications.length, 200);
   state.flash[surfaceId] = Date.now();
   if (inbox) addInbox({ category, title: heading, body, workspaceId: w.id, surfaceId, read });
-  if (!read && state.settings.reorderOnNotification && !w.pinned) {
-    moveWorkspace(w.id, state.workspaces.filter((x) => x.pinned).length);
+  if (!read && state.settings.reorderOnNotification && !w.pinned && !w.starred) {
+    moveWorkspace(w.id, state.workspaces.filter((x) => x.pinned || x.starred).length);
   }
   if (!read && state.settings.desktopNotifications) bridge.send('notify', { title: heading, body, workspaceId: w.id, surfaceId });
   emit();

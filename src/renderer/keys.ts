@@ -25,6 +25,7 @@ export const defaultKeys: Record<string, string> = {
   'pane.flash': 'Ctrl+Shift+H',
   'browser.open': 'Ctrl+Shift+L',
   'sidebar.toggle': 'Ctrl+Shift+B',
+  'search.open': 'Ctrl+K',
   'palette.commands': 'Ctrl+Shift+P',
   'palette.workspaces': 'Ctrl+Shift+O',
   'notifications.show': 'Ctrl+Shift+I',

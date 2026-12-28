@@ -15,9 +15,9 @@ import { commandFor } from './keys';
 import * as store from './store';
 import { emit, state, useStore } from './store';
 import * as terminals from './terminals';
-import { Icon } from './ui/icons';
+import { Header } from './ui/Header';
 import { Overlays } from './ui/Overlays';
-import { Sidebar, TopButtons } from './ui/Sidebar';
+import { Sidebar } from './ui/Sidebar';
 import { Stage } from './ui/Stage';
 
 function App() {
@@ -35,23 +35,17 @@ function App() {
     return () => media.removeEventListener('change', apply);
   }, [theme, fontFamily, fontSize, scrollback, accentColor]);
 
-  const w = store.active();
-  const title = store.workspaceTitle(w);
-  useEffect(() => { document.title = `${title} — Termix`; }, [title]);
-
   return (
     <div className="app">
-      <Rail />
-      {state.sidebarVisible && state.view === 'workspace' && <Sidebar />}
-      <main>
-        <header className="titlebar">
-          {!state.sidebarVisible && <TopButtons />}
-          <span className="folder"><Icon name="folder" size={15} /></span>
-          <span className="ellipsis">{title}</span>
-        </header>
-        <Stage />
-        <ViewHost />
-      </main>
+      <Header />
+      <div className="app-body">
+        <Rail />
+        {state.sidebarVisible && state.view === 'workspace' && <Sidebar />}
+        <main>
+          <Stage />
+          <ViewHost />
+        </main>
+      </div>
       <Overlays />
     </div>
   );

@@ -37,6 +37,7 @@ function menuFor(w: Workspace): MenuItem[] {
   const i = state.workspaces.indexOf(w);
   const others = (list: Workspace[]) => ({ disabled: !list.length, run: () => closeWorkspaces(list.map((x) => x.id)) });
   return [
+    { label: w.starred ? 'Unstar' : 'Star', run: () => store.toggleStar(w.id) },
     { label: w.pinned ? 'Unpin Workspace' : 'Pin Workspace', run: () => store.togglePin(w.id) },
     { label: 'Rename Workspace…', keys: keysFor('workspace.rename'), run: () => renameWorkspace(w.id) },
     { label: 'Remove Custom Name', disabled: !w.name, run: () => { w.name = undefined; emit(); } },
@@ -99,6 +100,10 @@ function Row({ w }: { w: Workspace }) {
         {count > 0 && <span className="badge">{count}</span>}
         {w.pinned && <Icon name="pin" size={12} />}
         <span className="ellipsis">{store.workspaceTitle(w)}</span>
+        <button
+          className={`row-star ${w.starred ? 'on' : ''}`} title={w.starred ? 'Remove from Starred' : 'Add to Starred'} aria-pressed={!!w.starred}
+          onClick={(e) => { e.stopPropagation(); store.toggleStar(w.id); }} onDoubleClick={(e) => e.stopPropagation()}
+        ><Icon name={w.starred ? 'star-full' : 'star-empty'} size={13} /></button>
         <button className="row-close" title="Close workspace" onClick={(e) => { e.stopPropagation(); closeWorkspaces([w.id]); }}><Icon name="close" size={12} /></button>
       </div>
       {latest && <div className="row-note">{latest.body}</div>}
@@ -117,10 +122,11 @@ function Row({ w }: { w: Workspace }) {
         </div>
       )}
       {w.log && <div className={`row-log ${w.log.level}`}>{w.log.text}</div>}
-      {dirs.map((d) => (
+      {/* A folder that only repeats the title adds nothing. */}
+      {dirs.filter((d) => state.git[d]?.branch || dirs.length > 1 || store.folderName(d) !== store.workspaceTitle(w)).map((d) => (
         <div className="row-path" key={d} title={d}>
           {state.git[d]?.branch && <>{state.git[d].branch}{state.git[d].dirty ? '*' : ''} • </>}
-          {store.shortPath(d)}
+          {store.shortPath(d).replace(/\\/g, ' / ')}
         </div>
       ))}
       {prs.map((p) => (
@@ -145,9 +151,12 @@ function Row({ w }: { w: Workspace }) {
 export function Sidebar() {
   useStore();
   const width = state.settings.sidebarWidth;
+  const starred = state.workspaces.filter((w) => w.starred);
+  const others = state.workspaces.filter((w) => !w.starred);
   const drag = (e: React.PointerEvent) => {
     e.currentTarget.setPointerCapture(e.pointerId);
-    const move = (m: PointerEvent) => store.updateSettings({ sidebarWidth: Math.min(420, Math.max(160, m.clientX)) }, false);
+    const left = e.currentTarget.parentElement!.getBoundingClientRect().left;
+    const move = (m: PointerEvent) => store.updateSettings({ sidebarWidth: Math.min(420, Math.max(180, m.clientX - left)) }, false);
     const up = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
@@ -158,12 +167,19 @@ export function Sidebar() {
   };
   return (
     <aside className="sidebar" style={{ width }}>
-      <div className="sidebar-head"><TopButtons /></div>
       <div className="rows" onDoubleClick={(e) => { if (e.target === e.currentTarget) store.createWorkspace({}); }}>
-        {state.workspaces.map((w) => <Row key={w.id} w={w} />)}
+        {starred.length > 0 && (
+          <>
+            <h3 className="rows-title"><Icon name="star-full" size={12} />Starred</h3>
+            {starred.map((w) => <Row key={w.id} w={w} />)}
+          </>
+        )}
+        {others.length > 0 && <h3 className="rows-title">Workspaces</h3>}
+        {others.map((w) => <Row key={w.id} w={w} />)}
       </div>
       <div className="sidebar-foot">
-        <button className="tool" title="Settings and shortcuts" onClick={() => run('settings.open')}><Icon name="help" size={16} /></button>
+        <button className="foot-button" onClick={() => run('workspace.new')}><Icon name="plus" size={15} />New workspace</button>
+        <button className="tool" title="Settings and shortcuts" onClick={() => run('settings.open')}><Icon name="settings-gear" size={16} /></button>
       </div>
       <div className="sidebar-resize" onPointerDown={drag} />
     </aside>

@@ -3,7 +3,9 @@ import type { CanvasEdge, CanvasNode, Diagram, NodeKind, Workflow } from '../../
 import { uid } from '../layout';
 
 export const NODE_W = 240;
-export const NODE_H = 84;
+export const NODE_H = 128;
+const GAP_X = 120;
+const GAP_Y = 44;
 export const GRID = 20;
 
 export const kinds: [NodeKind, string, string][] = [
@@ -20,7 +22,7 @@ type Built = { nodes: CanvasNode[]; edges: CanvasEdge[] };
 
 /** Columns run left to right, the order in which steps execute. */
 function team(levels: [NodeKind, string][][], kind: CanvasEdge['kind'], x = 0, y = 0): Built {
-  const rows = levels.map((row, r) => row.map(([k, name], i) => node(k, name, x + r * 320, y + (i - (row.length - 1) / 2) * 120)));
+  const rows = levels.map((row, r) => row.map(([k, name], i) => node(k, name, x + r * (NODE_W + GAP_X), y + (i - (row.length - 1) / 2) * (NODE_H + GAP_Y))));
   const edges: CanvasEdge[] = [];
   for (let r = 1; r < rows.length; r++) rows[r].forEach((n, i) => edges.push(edge(rows[r - 1][Math.floor(i * rows[r - 1].length / rows[r].length)], n, kind)));
   return { nodes: rows.flat(), edges };
@@ -32,7 +34,7 @@ export const builtinTemplates: [string, () => Built][] = [
   ['Supervisor → Supervisors → Workers', () => team([[['orchestrator', 'Supervisor']], [['manager', 'Supervisor A'], ['manager', 'Supervisor B']], [['worker', 'Worker A1'], ['worker', 'Worker A2'], ['worker', 'Worker B1'], ['worker', 'Worker B2']]], 'depends')],
   ['Parallel execution', () => {
     const t = team([[['worker', 'Task A'], ['worker', 'Task B'], ['worker', 'Task C']]], 'depends');
-    const join = node('manager', 'Combine results', 320, 0);
+    const join = node('manager', 'Combine results', NODE_W + GAP_X, 0);
     return { nodes: [...t.nodes, join], edges: t.nodes.map((n) => edge(n, join, 'depends')) };
   }],
   ['Sequential execution', () => team([[['worker', 'Step 1']], [['worker', 'Step 2']], [['testing', 'Verify']]], 'depends')],
@@ -62,13 +64,49 @@ export function autoLayout(d: Diagram) {
     }
     if (!moved) break;
   }
-  const layers: CanvasNode[][] = [];
-  for (const n of [...items].sort((a, b) => a.x - b.x)) (layers[depth.get(n.id)!] ??= []).push(n);
-  layers.forEach((layer, r) => layer?.sort((a, b) => a.y - b.y).forEach((n, i) => {
-    n.x = r * (NODE_W + 80);
-    n.y = Math.round(((i - (layer.length - 1) / 2) * (NODE_H + 40)) / GRID) * GRID;
+  const layers: CanvasNode[][] = Array.from({ length: Math.max(0, ...depth.values()) + 1 }, () => []);
+  for (const n of [...items].sort((a, b) => a.y - b.y)) layers[depth.get(n.id)!].push(n);
+  // Order each column by the average position of its neighbours, which untangles most crossing lines.
+  const row = new Map<string, number>();
+  const index = () => layers.forEach((l) => l.forEach((n, i) => row.set(n.id, i - (l.length - 1) / 2)));
+  index();
+  for (let sweep = 0; sweep < 4; sweep++) {
+    const forward = sweep % 2 === 0;
+    for (const layer of forward ? layers : [...layers].reverse()) {
+      const weight = new Map(layer.map((n) => {
+        const near = d.edges.filter((e) => (forward ? e.to : e.from) === n.id).map((e) => row.get(forward ? e.from : e.to)).filter((v) => v !== undefined) as number[];
+        return [n.id, near.length ? near.reduce((a, b) => a + b, 0) / near.length : row.get(n.id)!];
+      }));
+      layer.sort((a, b) => weight.get(a.id)! - weight.get(b.id)!);
+      index();
+    }
+  }
+  layers.forEach((layer, r) => layer.forEach((n, i) => {
+    n.x = r * (NODE_W + GAP_X);
+    n.y = Math.round(((i - (layer.length - 1) / 2) * (NODE_H + GAP_Y)) / GRID) * GRID;
     n.parentId = undefined;
   }));
+}
+
+/** Moves a node down until it covers no other step. */
+export function settle(nodes: CanvasNode[], n: CanvasNode) {
+  const covers = (o: CanvasNode) => o !== n && o.kind !== 'group' && Math.abs(o.x - n.x) < NODE_W + 12 && Math.abs(o.y - n.y) < NODE_H + 12;
+  while (n.kind !== 'group' && nodes.some(covers)) n.y += GRID;
+}
+
+/** Execution stage of each step joined by dependencies: 1 runs first. */
+export function stages(d: Diagram): Map<string, number> {
+  const linked = d.edges.filter((e) => e.kind === 'depends');
+  const stage = new Map(linked.flatMap((e) => [[e.from, 1], [e.to, 1]] as [string, number][]));
+  for (let pass = 0; pass < stage.size; pass++) {
+    let moved = false;
+    for (const e of linked) {
+      const want = stage.get(e.from)! + 1;
+      if (want > stage.get(e.to)! && want <= stage.size) { stage.set(e.to, want); moved = true; }
+    }
+    if (!moved) break;
+  }
+  return stage;
 }
 
 export function hiddenNodes(d: Diagram): Set<string> {

@@ -15,7 +15,20 @@ const { NODE_W, NODE_H, GRID } = model;
 let current = '';
 const history = new Map<string, { undo: string[]; redo: string[] }>();
 
-const kindIcon = (n: CanvasNode) => (n.kind === 'group' ? 'group-by-ref-type' : n.command !== undefined ? 'terminal-powershell' : n.kind === 'git' ? 'source-control' : 'sparkle');
+const kindIcons: Record<NodeKind, string> = {
+  project: 'folder', orchestrator: 'type-hierarchy', manager: 'organization', worker: 'sparkle', terminal: 'terminal',
+  researcher: 'search', testing: 'beaker', git: 'source-control', workflow: 'play', custom: 'wand', group: 'group-by-ref-type',
+};
+const kindOf = (n: CanvasNode) => model.kinds.find((k) => k[0] === n.kind)!;
+const nodeColor = (n: CanvasNode) => n.color ?? data.profiles.find((p) => p.id === n.profileId)?.color ?? kindOf(n)[2];
+const nodeIcon = (n: CanvasNode) => data.profiles.find((p) => p.id === n.profileId)?.icon ?? (n.command !== undefined ? 'terminal' : kindIcons[n.kind]);
+
+/** Opens a workflow from elsewhere, such as search. */
+export function openDiagram(id: string) {
+  current = id;
+  state.view = 'canvas';
+  emit(false);
+}
 const statusIcon: Record<string, string> = { ok: 'pass-filled', bad: 'error', busy: 'sync', warn: 'warning', '': 'circle-outline' };
 
 function diagram(): Diagram {
@@ -131,8 +144,12 @@ export function Canvas() {
   const [selected, setSelected] = useState<string[]>([]);
   const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [link, setLink] = useState<{ from: string; kind: CanvasEdge['kind']; x: number; y: number } | null>(null);
-  const snapOn = true;
   const [showRuns, setShowRuns] = useState(false);
+  const [gliding, setGliding] = useState(false);
+  const [dragging, setDragging] = useState<string[]>([]);
+  const [target, setTarget] = useState('');
+  const [assigned, setAssigned] = useState<string[]>([]);
+  const glide = () => { setGliding(true); setTimeout(() => setGliding(false), 320); };
   const ref = useRef<HTMLDivElement>(null);
   const hidden = model.hiddenNodes(d);
   const visible = d.nodes.filter((n) => !hidden.has(n.id));
@@ -157,6 +174,7 @@ export function Canvas() {
       : type === 'command' ? model.node('terminal', `Command ${count}`, ...at, { command: '' })
       : model.node('worker', `Step ${count}`, ...at);
     change((x2) => {
+      model.settle(x2.nodes, n);
       x2.nodes.push(n);
       if (from) x2.edges.push({ id: uid(), from, to: n.id, kind: 'depends' });
     });
@@ -169,11 +187,7 @@ export function Canvas() {
     if (!last || type === 'group') { const c = center(); return add(type, c.x, c.y); }
     after(last, type);
   };
-  const after = (n: CanvasNode, type: 'agent' | 'command') => {
-    let y = n.y;
-    while (d.nodes.some((o) => o.kind !== 'group' && Math.abs(o.x - (n.x + NODE_W + 80)) < NODE_W && Math.abs(o.y - y) < NODE_H)) y += NODE_H + 40;
-    add(type, n.x + NODE_W + 80, y, n.id);
-  };
+  const after = (n: CanvasNode, type: 'agent' | 'command') => add(type, n.x + NODE_W + 100, n.y, n.id);
   const stepMenu = (e: React.MouseEvent, x: number, y: number, from?: string) => menu(e, [
     { label: 'Agent step', run: () => add('agent', x, y, from) },
     { label: 'Command step', run: () => add('command', x, y, from) },
@@ -231,14 +245,24 @@ export function Canvas() {
     track((m) => { d.pan = { x: origin.x + m.clientX - start.x, y: origin.y + m.clientY - start.y }; emit(false); }, () => save('diagrams'));
   };
 
-  const wheel = (e: React.WheelEvent) => {
-    const zoom = Math.min(2.5, Math.max(0.15, d.zoom * Math.exp(-e.deltaY * 0.0015)));
-    const r = ref.current!.getBoundingClientRect();
-    const p = { x: e.clientX - r.left, y: e.clientY - r.top };
-    d.pan = { x: p.x - (p.x - d.pan.x) * (zoom / d.zoom), y: p.y - (p.y - d.pan.y) * (zoom / d.zoom) };
+  /** Zooms about a point given in screen coordinates inside the canvas. */
+  const zoomAt = (to: number, x: number, y: number) => {
+    const zoom = Math.min(2.5, Math.max(0.15, to));
+    d.pan = { x: x - (x - d.pan.x) * (zoom / d.zoom), y: y - (y - d.pan.y) * (zoom / d.zoom) };
     d.zoom = zoom;
     save('diagrams');
   };
+  const wheel = (e: React.WheelEvent) => {
+    // A sideways swipe, or Shift with the wheel, pans. Everything else zooms about the pointer.
+    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      d.pan = { x: d.pan.x - (e.deltaX || e.deltaY), y: d.pan.y };
+      return save('diagrams');
+    }
+    const r = ref.current!.getBoundingClientRect();
+    zoomAt(d.zoom * Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
+  };
+  const zoomBy = (factor: number) => { const r = ref.current!.getBoundingClientRect(); glide(); zoomAt(d.zoom * factor, r.width / 2, r.height / 2); };
+  const rename = (n: CanvasNode) => ask('Rename', n.name, (v) => change(() => { n.name = v.trim() || n.name; }));
 
   const drag = (e: React.PointerEvent, n: CanvasNode) => {
     if (e.button !== 0) return;
@@ -255,15 +279,19 @@ export function Canvas() {
       const dx = (m.clientX - start.x) / d.zoom;
       const dy = (m.clientY - start.y) / d.zoom;
       if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+      if (!moved) setDragging(moving.map((x) => x.id));
       moved = true;
       moving.forEach((x, i) => {
         x.x = origin[i].x + dx;
         x.y = origin[i].y + dy;
-        if (snapOn) { x.x = Math.round(x.x / GRID) * GRID; x.y = Math.round(x.y / GRID) * GRID; }
       });
       emit(false);
     }, () => {
       if (!moved) return;
+      setDragging([]);
+      // Snap on release, so movement stays smooth, and never leave one step on top of another.
+      glide();
+      for (const x of moving) { x.x = Math.round(x.x / GRID) * GRID; x.y = Math.round(x.y / GRID) * GRID; model.settle(d.nodes, x); }
       // Dropping inside a group makes the node part of it.
       for (const x of moving.filter((m) => m.kind !== 'group')) {
         x.parentId = d.nodes.find((g) => g.kind === 'group' && x.x >= g.x && x.y >= g.y && x.x < g.x + g.w! && x.y < g.y + g.h!)?.id;
@@ -276,22 +304,64 @@ export function Canvas() {
   const connect = (e: React.PointerEvent, n: CanvasNode, kind: CanvasEdge['kind']) => {
     e.stopPropagation();
     const start = { x: e.clientX, y: e.clientY };
-    track((m) => setLink({ from: n.id, kind, ...world(m.clientX, m.clientY) }), (u) => {
+    const under = (p: PointerEvent) => (document.elementFromPoint(p.clientX, p.clientY) as HTMLElement | null)?.closest<HTMLElement>('[data-node]')?.dataset.node;
+    track((m) => {
+      setLink({ from: n.id, kind, ...world(m.clientX, m.clientY) });
+      const over = under(m);
+      setTarget(over && over !== n.id ? over : '');
+    }, (u) => {
       setLink(null);
+      setTarget('');
       if (Math.abs(u.clientX - start.x) + Math.abs(u.clientY - start.y) < 6) return after(n, 'agent');
       const hit = document.elementFromPoint(u.clientX, u.clientY) as HTMLElement | null;
       if (hit?.closest('.canvas') && !hit.closest('[data-node]')) {
         const p = world(u.clientX, u.clientY);
         return stepMenu({ clientX: u.clientX, clientY: u.clientY, preventDefault() {}, stopPropagation() {} } as React.MouseEvent, p.x, p.y - NODE_H / 2, n.id);
       }
-      const to = (document.elementFromPoint(u.clientX, u.clientY) as HTMLElement | null)?.closest<HTMLElement>('[data-node]')?.dataset.node;
+      const to = under(u);
       if (to && to !== n.id && !d.edges.some((x) => x.from === n.id && x.to === to)) change((x) => x.edges.push({ id: uid(), from: n.id, to, kind }));
     });
   };
 
+  /** Changes who runs a step (or every selected step) and shows which cards took the change. */
+  const assign = (n: CanvasNode, patch: Partial<CanvasNode>, many: boolean) => {
+    const ids = many && selected.includes(n.id) ? selected : [n.id];
+    change((x) => x.nodes.filter((i) => ids.includes(i.id) && i.kind !== 'group' && (!('profileId' in patch) || i.command === undefined)).forEach((i) => Object.assign(i, patch)));
+    setAssigned(ids);
+    setTimeout(() => setAssigned([]), 900);
+    emit(false);
+  };
+  const agentItems = (n: CanvasNode): MenuItem[] => [
+    { label: 'Claude Code (default)', keys: n.profileId ? '' : '✓', run: () => assign(n, { profileId: undefined }, true) },
+    ...data.profiles.map((p) => ({ label: p.name, swatch: p.color, keys: n.profileId === p.id ? '✓' : '', run: () => assign(n, { profileId: p.id }, true) })),
+  ];
+  const terminalItems = (n: CanvasNode): MenuItem[] => {
+    const open = state.workspaces.flatMap((w) => Object.values(w.surfaces).filter((s) => s.kind === 'terminal').map((s) => ({
+      label: `${store.workspaceTitle(w)} — ${store.surfaceTitle(s)}`, keys: n.surfaceId === s.id ? '✓' : '', run: () => assign(n, { surfaceId: s.id }, false),
+    })));
+    return [...open, {}, { label: 'Unlink terminal', disabled: !n.surfaceId, run: () => assign(n, { surfaceId: undefined }, false) }];
+  };
+  const chip = (icon: string, label: string, set: boolean, title: string, items?: () => MenuItem[]) => (
+    <button
+      type="button" className={`chip ${set ? 'set' : ''}`} title={title} disabled={!items}
+      onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()} onClick={(e) => items && menu(e, items())}
+    ><Icon name={icon} size={11} /><span className="ellipsis">{label}</span>{items && <Icon name="down" size={10} />}</button>
+  );
+
   const nodeMenu = (n: CanvasNode): MenuItem[] => {
     const ids = selected.includes(n.id) ? selected : [n.id];
     return [
+      ...(n.kind === 'group' ? [] : [
+        { label: 'Add next agent step', run: () => after(n, 'agent') },
+        { label: 'Add next command step', run: () => after(n, 'command') },
+      ]),
+      { label: 'Rename…', run: () => rename(n) },
+      ...(n.kind === 'group' ? [] : [
+        ...(n.command === undefined ? [{ label: 'Assign agent', sub: agentItems(n) }] : []),
+        { label: 'Link terminal', sub: terminalItems(n) },
+      ]),
+      ...(n.surfaceId && store.ownerOf(n.surfaceId) ? [{ label: 'Open terminal', run: () => store.selectSurface(n.surfaceId!) }] : []),
+      {},
       { label: n.collapsed ? 'Expand branch' : 'Collapse branch', run: () => change(() => { n.collapsed = !n.collapsed; }) },
       { label: 'Duplicate', keys: 'Ctrl+D', run: () => duplicate(ids) },
       { label: 'Group selection', run: () => change((x) => {
@@ -328,7 +398,16 @@ export function Canvas() {
   const size = (n: CanvasNode) => ({ w: n.w ?? NODE_W, h: n.h ?? NODE_H });
   const path = (a: CanvasNode, bx: number, by: number, kind: string) => {
     const s = size(a);
-    if (kind === 'depends') { const x = a.x + s.w, y = a.y + s.h / 2; const bend = Math.max(40, Math.abs(bx - x) / 2); return `M${x},${y} C${x + bend},${y} ${bx - bend},${by} ${bx},${by}`; }
+    if (kind === 'depends') {
+      const x = a.x + s.w, y = a.y + s.h / 2;
+      // A connection running backwards goes round underneath instead of through the cards.
+      if (bx < x + 24) {
+        const low = Math.max(a.y + s.h, by + NODE_H / 2) + 28;
+        return `M${x},${y} C${x + 56},${y} ${x + 56},${low} ${x},${low} L${bx},${low} C${bx - 56},${low} ${bx - 56},${by} ${bx},${by}`;
+      }
+      const bend = Math.max(40, (bx - x) / 2);
+      return `M${x},${y} C${x + bend},${y} ${bx - bend},${by} ${bx},${by}`;
+    }
     const x = a.x + s.w / 2, y = a.y + s.h;
     return `M${x},${y} C${x},${y + 45} ${bx},${by - 45} ${bx},${by}`;
   };
@@ -360,6 +439,7 @@ export function Canvas() {
     }).catch(report) },
   ];
 
+  const stageOf = model.stages(d);
   const steps = d.nodes.filter((n) => n.kind !== 'group');
   const ready = model.toWorkflow(d).tasks.length;
   const templateMenu = (e: React.MouseEvent) => menu(e, templates);
@@ -383,8 +463,7 @@ export function Canvas() {
       <span className="divider" />
       <Btn title="Undo (Ctrl+Z)" onClick={() => travel('undo')} disabled={!stack(d).undo.length}><Icon name="discard" size={14} /></Btn>
       <Btn title="Redo (Ctrl+Y)" onClick={() => travel('redo')} disabled={!stack(d).redo.length}><Icon name="redo" size={14} /></Btn>
-      <Btn title="Tidy up: arrange steps left to right" onClick={() => { change(model.autoLayout); fit(); }}><Icon name="wand" size={14} /></Btn>
-      <Btn title="Fit everything on screen" onClick={fit}><Icon name="zoom" size={14} /></Btn>
+      <Btn title="Tidy up: arrange steps left to right" onClick={() => { glide(); change(model.autoLayout); fit(); }}><Icon name="wand" size={14} />Tidy</Btn>
       <span className="spacer" />
       {steps.length > ready && <span className="warning">{steps.length - ready} step(s) need instructions</span>}
       <Btn onClick={() => setShowRuns(!showRuns)}><Icon name="history" size={14} /> Runs</Btn>
@@ -392,10 +471,10 @@ export function Canvas() {
     </>}>
       <div className="canvas-wrap">
         <div
-          className="canvas" ref={ref} tabIndex={0} onKeyDown={key} onPointerDown={background} onWheel={wheel}
+          className={`canvas ${gliding ? 'gliding' : ''} ${selected.length ? 'focusing' : ''}`} ref={ref} tabIndex={0} onKeyDown={key} onPointerDown={background} onWheel={wheel}
           style={{ backgroundSize: `${GRID * d.zoom}px ${GRID * d.zoom}px`, backgroundPosition: `${d.pan.x}px ${d.pan.y}px` }}
           onContextMenu={(e) => { const p = world(e.clientX, e.clientY); stepMenu(e, p.x, p.y); }}
-          onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest('[data-node], .canvas-empty, .minimap')) { const p = world(e.clientX, e.clientY); add('agent', p.x - NODE_W / 2, p.y - NODE_H / 2); } }}
+          onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest('[data-node], .canvas-empty, .canvas-zoom, .minimap')) { const p = world(e.clientX, e.clientY); add('agent', p.x - NODE_W / 2, p.y - NODE_H / 2); } }}
         >
           <div className="world" style={{ transform: `translate(${d.pan.x}px, ${d.pan.y}px) scale(${d.zoom})` }}>
             <svg className="edges">
@@ -404,30 +483,60 @@ export function Canvas() {
                 const a = byId.get(e.from), b = byId.get(e.to);
                 if (!a || !b) return null;
                 const to = e.kind === 'depends' ? { x: b.x, y: b.y + size(b).h / 2 } : { x: b.x + size(b).w / 2, y: b.y };
-                return <path key={e.id} d={path(a, to.x, to.y, e.kind)} className={`edge ${e.kind}`} markerEnd={e.kind === 'depends' ? 'url(#arrow)' : undefined}
-                  onContextMenu={(ev) => menu(ev, [
+                const line = path(a, to.x, to.y, e.kind);
+                const lit = selected.includes(e.from) || selected.includes(e.to);
+                return (
+                  <g key={e.id} className={`link ${lit ? 'lit' : ''}`} onContextMenu={(ev) => menu(ev, [
                     { label: e.kind === 'depends' ? 'Make organisational (no execution)' : 'Make dependency (runs after)', run: () => change(() => { e.kind = e.kind === 'depends' ? 'parent' : 'depends'; }) },
                     { label: 'Delete connection', run: () => change((x) => { x.edges = x.edges.filter((i) => i.id !== e.id); }) },
-                  ])}><title>{e.kind === 'depends' ? 'Dependency: the target runs after the source succeeds' : 'Hierarchy: organisation only'}</title></path>;
+                  ])}>
+                    <title>{`${a.name} → ${b.name}: ${e.kind === 'depends' ? 'runs after it succeeds' : 'organisation only'}. Right-click to change.`}</title>
+                    <path d={line} className="edge-hit" />
+                    <path d={line} className={`edge ${e.kind}`} markerEnd={e.kind === 'depends' ? 'url(#arrow)' : undefined} />
+                  </g>
+                );
               })}
               {link && byId.get(link.from) && <path d={path(byId.get(link.from)!, link.x, link.y, link.kind)} className={`edge ${link.kind}`} />}
             </svg>
             {visible.map((n) => {
               const s = size(n);
               const live = liveStatus(n);
-              const color = n.color ?? model.kinds.find((k) => k[0] === n.kind)![2];
+              const color = nodeColor(n);
+              const profile = data.profiles.find((p) => p.id === n.profileId);
+              const body = (n.command ?? n.prompt)?.trim();
+              const children = d.edges.filter((e) => e.from === n.id).length;
+              const type = n.command !== undefined ? 'Command' : kindOf(n)[1];
+              const stage = stageOf.get(n.id);
               return (
                 <div
                   key={n.id} data-node={n.id}
-                  className={`node ${n.kind} ${selected.includes(n.id) ? 'selected' : ''} ${n.priority === 'high' ? 'high' : ''}`}
+                  className={`node ${n.kind} ${selected.includes(n.id) ? 'selected' : ''} ${n.priority === 'high' ? 'high' : ''} ${live.tone ? `st-${live.tone}` : ''} ${n.kind !== 'group' && !body ? 'todo' : ''} ${dragging.includes(n.id) ? 'dragging' : ''} ${target === n.id ? 'target' : ''} ${assigned.includes(n.id) ? 'assigned' : ''}`}
                   style={{ left: n.x, top: n.y, width: s.w, height: s.h, ['--node' as string]: color }}
                   onPointerDown={(e) => drag(e, n)} onContextMenu={(e) => menu(e, nodeMenu(n))}
-                  onDoubleClick={() => { if (n.surfaceId && store.ownerOf(n.surfaceId)) store.selectSurface(n.surfaceId); }}
+                  onDoubleClick={() => { if (n.surfaceId && store.ownerOf(n.surfaceId)) store.selectSurface(n.surfaceId); else rename(n); }}
+                  title={[n.name, type, profile && `Agent: ${profile.name}`, n.description, body, n.collapsed && 'Branch collapsed'].filter(Boolean).join('\n')}
                 >
-                  <b className="node-title"><Icon name={kindIcon(n)} size={14} /><span className="ellipsis">{n.name}</span></b>
-                  {n.kind !== 'group' && <span className={`node-text ellipsis ${(n.command ?? n.prompt)?.trim() ? '' : 'missing'}`}>{(n.command ?? n.prompt)?.trim() || 'Click to say what this step does'}</span>}
+                  <div className="node-head">
+                    <span className="node-icon"><Icon name={nodeIcon(n)} size={15} /></span>
+                    <span className="node-name"><b className="ellipsis">{n.name}</b><small className="ellipsis">{n.kind === 'group' ? 'Group' : type}{children > 0 && n.kind !== 'group' ? ` · ${children} next` : ''}</small></span>
+                    {stage !== undefined && <em className="node-stage" title="Execution stage">{stage}</em>}
+                  </div>
+                  {n.kind !== 'group' && <span className={`node-text ellipsis ${body ? '' : 'missing'}`}>{body || 'Click to say what this step does'}</span>}
+                  {n.kind !== 'group' && <div className="node-chips">
+                    {n.command !== undefined
+                      ? chip('terminal-powershell', 'PowerShell', true, 'Runs as a PowerShell command')
+                      : chip(profile?.icon ?? 'sparkle', profile?.name ?? 'Claude Code', !!profile, profile ? 'Assigned agent. Click to reassign.' : 'Default agent. Click to assign one.', () => agentItems(n))}
+                    {n.surfaceId && store.ownerOf(n.surfaceId)
+                      ? chip('terminal', store.surfaceTitle(store.ownerOf(n.surfaceId)!.surfaces[n.surfaceId]), true, 'Linked terminal. Click to change.', () => terminalItems(n))
+                      : chip('link', 'No terminal', false, 'No terminal linked. Click to link one.', () => terminalItems(n))}
+                  </div>}
                   {live.text && <span className={`status ${live.tone}`}><Icon name={statusIcon[live.tone]} size={12} />{live.text.replace('run: ', '')}</span>}
                   {n.kind !== 'group' && <>
+                    <div className="node-tools" onPointerDown={(e) => e.stopPropagation()}>
+                      <button type="button" title="Add next step" onClick={() => after(n, 'agent')}><Icon name="plus" size={13} /></button>
+                      <button type="button" title="Duplicate" onClick={() => duplicate([n.id])}><Icon name="copy" size={13} /></button>
+                      <button type="button" title="Delete" onClick={() => remove([n.id])}><Icon name="trash" size={13} /></button>
+                    </div>
                     <i className="port in" />
                     <i className="port out" title="Click to add the next step, or drag onto a step that should run after this one" onPointerDown={(e) => connect(e, n, 'depends')}><Icon name="add" size={12} /></i>
                   </>}
@@ -438,16 +547,23 @@ export function Canvas() {
           </div>
           {!d.nodes.length && (
             <div className="canvas-empty" onPointerDown={(e) => e.stopPropagation()}>
+              <span className="empty-icon"><Icon name="type-hierarchy" size={22} /></span>
               <h2>Build a workflow</h2>
-              <p>Each box is a step. Arrows run left to right: a step starts when the steps before it succeed.</p>
-              <div className="row-actions">
-                <Btn primary onClick={() => place('agent')}><Icon name="sparkle" size={14} /> Add agent step</Btn>
-                <Btn onClick={() => place('command')}><Icon name="terminal-powershell" size={14} /> Add command step</Btn>
-                <Btn onClick={templateMenu}>Start from a template</Btn>
+              <p>Each card is a step. A step starts when the steps pointing at it have succeeded.</p>
+              <div className="empty-choices">
+                <button type="button" onClick={() => place('agent')}><Icon name="sparkle" size={18} /><b>Agent step</b><small>Ask an agent to do something</small></button>
+                <button type="button" onClick={() => place('command')}><Icon name="terminal" size={18} /><b>Command step</b><small>Run a PowerShell command</small></button>
+                <button type="button" onClick={templateMenu}><Icon name="group-by-ref-type" size={18} /><b>Template</b><small>Start from a common shape</small></button>
               </div>
             </div>
           )}
-          {!!d.nodes.length && <div className="canvas-hint">Click <Icon name="add" size={11} /> to add the next step. Arrows mean “then”. Shift+drag selects.</div>}
+          <div className="canvas-zoom" onPointerDown={(e) => e.stopPropagation()}>
+            <button type="button" title="Zoom out" onClick={() => zoomBy(1 / 1.2)}><Icon name="minus" size={14} /></button>
+            <button type="button" className="level" title="Reset to 100%" onClick={() => zoomBy(1 / d.zoom)}>{Math.round(d.zoom * 100)}%</button>
+            <button type="button" title="Zoom in" onClick={() => zoomBy(1.2)}><Icon name="plus" size={14} /></button>
+            <button type="button" title="Fit everything on screen" onClick={() => { glide(); fit(); }}><Icon name="zoom" size={14} /></button>
+          </div>
+          {!!d.nodes.length && <div className="canvas-hint">Drag from <Icon name="add" size={11} /> to connect. Right-click for more. Shift+drag selects.</div>}
           <svg
             className="minimap" viewBox={`${bounds.x} ${bounds.y} ${bounds.x2 - bounds.x} ${bounds.y2 - bounds.y}`}
             onPointerDown={(e) => {
@@ -459,7 +575,7 @@ export function Canvas() {
               save('diagrams');
             }}
           >
-            {visible.map((n) => <rect key={n.id} x={n.x} y={n.y} width={size(n).w} height={size(n).h} fill={n.color ?? model.kinds.find((k) => k[0] === n.kind)![2]} opacity={n.kind === 'group' ? 0.2 : 0.8} />)}
+            {visible.map((n) => <rect key={n.id} x={n.x} y={n.y} width={size(n).w} height={size(n).h} fill={nodeColor(n)} opacity={n.kind === 'group' ? 0.2 : 0.8} />)}
           </svg>
         </div>
         {inspected && <Inspector n={inspected} onClose={() => setSelected([])} />}

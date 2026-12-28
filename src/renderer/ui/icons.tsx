@@ -1,9 +1,10 @@
-// One icon family (Lucide) with a single bold, rounded stroke at every size.
+// One icon family (Lucide) with a bold, rounded stroke: a touch lighter on small icons so their detail stays open.
 import {
   ArrowLeft, ArrowLeftRight, ArrowRight, Bell, Boxes, ChevronDown, ChevronRight, ChevronUp, Circle, CircleCheck, CircleX,
   CircleHelp, Code, Ellipsis, ExternalLink, File, FileCode, FileImage, FileJson, FileText, Files, Folder, GitBranch, Globe,
   History, Inbox, LayoutDashboard, LoaderCircle, Maximize, PanelLeft, Pin, Play, Plus, Redo2, RefreshCw, Search, Settings,
   Sparkles, SquareSplitHorizontal, SquareSplitVertical, SquareTerminal, Star, TriangleAlert, Undo2, Activity, WandSparkles, Workflow, X,
+  HardDrive, Layers, MemoryStick, MonitorCog, Bot, Brain, Check, Copy, Cpu, FlaskConical, Keyboard, Link, Minus, Network, Palette, Plug, Shield, SlidersHorizontal, Trash2, User, Wrench,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -16,11 +17,15 @@ const icons: Record<string, LucideIcon> = {
   'star-full': Star, 'star-empty': Star, 'type-hierarchy': Workflow, dashboard: LayoutDashboard, inbox: Inbox, pulse: Activity,
   files: Files, 'settings-gear': Settings, help: CircleHelp, 'group-by-ref-type': Boxes, 'source-control': GitBranch,
   'pass-filled': CircleCheck, error: CircleX, sync: LoaderCircle, warning: TriangleAlert, 'circle-outline': Circle,
+  disk: HardDrive, layers: Layers, server: MemoryStick, gpu: MonitorCog, bot: Bot, brain: Brain, check: Check, copy: Copy, cpu: Cpu, beaker: FlaskConical, keyboard: Keyboard, link: Link, minus: Minus,
+  organization: Network, palette: Palette, plug: Plug, shield: Shield, sliders: SlidersHorizontal, trash: Trash2, user: User, wrench: Wrench,
 };
+
+const stroke = (size: number) => (size <= 16 ? 1.82 : 1.86);
 
 export function Icon({ name, size = 16 }: { name: string; size?: number }) {
   const Glyph = icons[name] ?? Circle;
-  return <Glyph className={`icon icon-${name}`} size={size} strokeWidth={1.9} absoluteStrokeWidth fill={name === 'star-full' ? 'currentColor' : 'none'} aria-hidden="true" />;
+  return <Glyph className={`icon icon-${name}`} size={size} strokeWidth={stroke(size)} absoluteStrokeWidth fill={name === 'star-full' ? 'currentColor' : 'none'} aria-hidden="true" />;
 }
 
 const kinds: [RegExp, LucideIcon, string?][] = [
@@ -31,5 +36,5 @@ const kinds: [RegExp, LucideIcon, string?][] = [
 
 export function FileIcon({ name }: { name: string }) {
   const [, Glyph, color] = kinds.find(([re]) => re.test(name.toLowerCase())) ?? [null, File, undefined];
-  return <Glyph className="icon" size={15} strokeWidth={1.9} absoluteStrokeWidth color={color ?? 'currentColor'} aria-hidden="true" />;
+  return <Glyph className="icon" size={15} strokeWidth={stroke(15)} absoluteStrokeWidth color={color ?? 'currentColor'} aria-hidden="true" />;
 }

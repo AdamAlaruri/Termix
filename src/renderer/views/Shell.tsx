@@ -1,13 +1,16 @@
 // Navigation rail and the view shown over the terminal area.
 import { useStore, emit, state } from '../store';
 import { data } from '../data';
+import { sections } from '../sections';
 import { run } from '../commands';
 import { Canvas } from './Canvas';
-import { Dashboard, Focus, Network, Resources, Terminals } from './Command';
+import { Dashboard, Focus, Network, Terminals } from './Command';
+import { Resources } from './Resources';
 import { Files } from './Files';
 import { Git } from './Git';
 import { Activity, History, Inbox, Snapshots } from './Records';
-import { Profiles, SettingsView } from './Settings';
+import { Profiles } from './Profiles';
+import { SettingsView } from './Settings';
 import { Icon } from '../ui/icons';
 
 export const views: Record<string, () => React.ReactNode> = {
@@ -15,25 +18,10 @@ export const views: Record<string, () => React.ReactNode> = {
   inbox: Inbox, focus: Focus, activity: Activity, history: History, snapshots: Snapshots, files: Files, git: Git, profiles: Profiles, settings: SettingsView,
 };
 
-const sections: [string, string, [string, string][]][] = [
-  ['Workspace', 'terminal', [['workspace', 'Terminals']]],
-  ['Workflows', 'type-hierarchy', [['canvas', 'Workflow map'], ['profiles', 'Agent profiles']]],
-  ['Command Center', 'dashboard', [['dashboard', 'Dashboard'], ['terminals', 'Table'], ['resources', 'Resources'], ['network', 'Network']]],
-  ['Agent Inbox', 'inbox', [['inbox', 'Inbox'], ['focus', 'Focus mode']]],
-  ['Activity', 'pulse', [['activity', 'Timeline']]],
-  ['History', 'history', [['history', 'Search'], ['snapshots', 'Snapshots']]],
-  ['Projects', 'files', [['files', 'Files'], ['git', 'Git']]],
-  ['Settings', 'settings-gear', [['settings', 'Settings']]],
-];
-
 export function show(view: string) {
   state.view = view;
   state.overlay = null;
   emit(false);
-  // The terminals stay mounted under a view, so replay the reveal on them by hand.
-  const stage = view === 'workspace' ? document.querySelector('.stage') : null;
-  stage?.classList.remove('reveal');
-  requestAnimationFrame(() => stage?.classList.add('reveal'));
 }
 
 export function Rail() {

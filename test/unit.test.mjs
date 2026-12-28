@@ -28,3 +28,23 @@ test('ratio stays usable', () => {
   const root = layout.split(pane('a'), 'a', 'down', pane('b'));
   assert.equal(layout.setRatio(root, root.id, 5).ratio, 0.9);
 });
+
+const canvas = createRequire(import.meta.url)('../dist/canvasModel.js');
+
+test('tidying a workflow leaves no two steps overlapping', () => {
+  for (const [name, make] of canvas.builtinTemplates) {
+    const d = { id: 'd', name, pan: { x: 0, y: 0 }, zoom: 1, ...make() };
+    canvas.autoLayout(d);
+    for (const a of d.nodes) for (const b of d.nodes) {
+      if (a !== b) assert.ok(Math.abs(a.x - b.x) >= canvas.NODE_W || Math.abs(a.y - b.y) >= canvas.NODE_H, name);
+    }
+  }
+});
+
+test('a dropped step settles clear of others and stages follow dependencies', () => {
+  const a = canvas.node('worker', 'a', 0, 0), b = canvas.node('worker', 'b', 0, 0), c = canvas.node('worker', 'c', 500, 0);
+  canvas.settle([a, b], b);
+  assert.ok(b.y >= canvas.NODE_H);
+  const edges = [{ id: '1', from: a.id, to: b.id, kind: 'depends' }, { id: '2', from: b.id, to: c.id, kind: 'depends' }];
+  assert.deepEqual([...canvas.stages({ edges, nodes: [a, b, c] }).values()], [1, 2, 3]);
+});

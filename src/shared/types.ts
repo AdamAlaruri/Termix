@@ -28,6 +28,7 @@ export interface Workspace {
   name?: string;
   color?: string;
   pinned?: boolean;
+  starred?: boolean;
   cwd: string;
   shellId?: string;
   root: LayoutNode;
@@ -107,6 +108,13 @@ export interface Session {
 }
 
 export interface ProcInfo { pid: number; ppid: number; name: string; cmd: string; cpu: number; mem: number }
+/** Whole-machine figures. null where Windows reports nothing. Sizes in bytes, rates in bytes per second. */
+export interface SystemStats {
+  cpu: number | null; memTotal: number; memUsed: number; drives: { name: string; total: number; free: number }[];
+  diskRead: number | null; diskWrite: number | null; netDown: number | null; netUp: number | null;
+  gpu: number | null; vramUsed: number | null; vramTotal: number | null;
+}
+
 export interface SurfaceMeta { agent?: string; busy: boolean; ports: number[]; cpu: number; mem: number; procs: ProcInfo[] }
 export interface GitMeta { branch?: string; dirty?: boolean; pr?: { number: number; state: string; url: string } }
 
@@ -163,6 +171,9 @@ export interface AgentProfile {
   tools?: string;
   permissions?: string;
   template?: string;
+  icon?: string;
+  color?: string;
+  role?: string;
 }
 
 export type AgentStatus = 'Working' | 'Waiting' | 'Needs Attention' | 'Blocked' | 'Idle' | 'Completed' | 'Failed' | 'Paused' | 'Unknown';

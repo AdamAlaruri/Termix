@@ -7,7 +7,7 @@
   "build": { "frontendDist": "../dist-ui", "beforeBuildCommand": "node scripts/build.mjs --tauri" },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{ "title": "Termix", "width": 1440, "height": 900, "minWidth": 640, "minHeight": 400, "dragDropEnabled": false, "backgroundColor": "#272823" }],
+    "windows": [{ "title": "Termix", "width": 1440, "height": 900, "minWidth": 640, "minHeight": 400, "dragDropEnabled": false, "decorations": false, "backgroundColor": "#272823" }],
     "security": { "csp": null }
   },
   "bundle": { "active": true, "targets": ["nsis"], "icon": ["../assets/icon.ico", "../assets/icon.png"] }

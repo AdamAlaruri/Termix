@@ -1,4 +1,5 @@
 // Request handlers behind the single `svc` channel.
+import { stopSystemStats, systemStats } from './sysstats';
 import { app, dialog, safeStorage, shell, BrowserWindow } from 'electron';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -173,6 +174,9 @@ export function handlers(c: Context): Record<string, (...args: any[]) => unknown
       return new Promise<void>((resolve, reject) => execFile('taskkill', ['/pid', String(Math.trunc(pid)), '/t', '/f'], { windowsHide: true }, (e) => (e ? reject(e) : resolve())));
     },
     appStats: () => app.getAppMetrics().map((m) => ({ type: m.type, pid: m.pid, cpu: m.cpu.percentCPUUsage, mem: m.memory.workingSetSize * 1024 })),
+
+    systemStats: () => systemStats(),
+    systemStatsStop: () => stopSystemStats(),
 
     exportJson: async (name: string, data: unknown) => {
       const r = await dialog.showSaveDialog(parent(), { defaultPath: name, filters: [{ name: 'JSON', extensions: ['json'] }] });
