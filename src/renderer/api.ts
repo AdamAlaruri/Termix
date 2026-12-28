@@ -41,8 +41,15 @@ async function handle(command: string, p: Params): Promise<unknown> {
       if (p.command) type(store.focusedSurface(made).id, p.command);
       return made.id;
     }
+    case 'map': {
+      const owner = p.session ?? w.projectId;
+      store.saveSession();
+      if (p.words[0] === 'show') return svc('mapGet', owner, false);
+      if (p.words[0] === 'import') { await svc('mapImport', owner, p.data ?? ''); return 'map updated'; }
+      throw new Error('usage: map show|import [--session ID]');
+    }
     case 'select-workspace': store.selectWorkspace(w.id); return 'ok';
-    case 'close-workspace': store.closeWorkspace(w.id); return 'ok';
+    case 'close-workspace': await store.closeWorkspace(w.id); return 'ok';
     case 'rename-workspace': w.name = text || undefined; emit(); return 'ok';
     case 'new-split':
     case 'new-surface': {

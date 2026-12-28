@@ -9,7 +9,7 @@ export interface Command { id: string; title: string; run: () => void; hidden?: 
 
 export function renameWorkspace(id: string) {
   const w = store.workspace(id)!;
-  state.prompt = { title: 'Rename workspace', value: store.workspaceTitle(w), ok: (v) => { w.name = v.trim() || undefined; emit(); } };
+  state.prompt = { title: 'Rename session', value: store.workspaceTitle(w), ok: (v) => { w.name = v.trim() || undefined; emit(); } };
   emit(false);
 }
 
@@ -20,8 +20,21 @@ export function renameSurface(id: string) {
 }
 
 export function closeWorkspaces(ids: string[]) {
-  const surfaces = ids.flatMap((id) => Object.keys(store.workspace(id)?.surfaces ?? {}));
-  store.requestClose(surfaces, () => ids.forEach((id) => store.closeWorkspace(id)));
+  const list = ids.map((id) => store.workspace(id)).filter((w) => !!w);
+  if (!list.length) return;
+  const busy = list.some((w) => Object.keys(w.surfaces).some((id) => state.meta[id]?.busy));
+  state.prompt = {
+    title: list.length > 1 ? `Delete ${list.length} sessions?` : `Delete "${store.workspaceTitle(list[0])}"?`,
+    detail: `Its terminals are closed and its layout and map are removed. Files on disk are not touched.${busy ? ' Something is still running and will be ended.' : ''} Archive instead to keep it.`,
+    ok: async () => { for (const w of list) await store.closeWorkspace(w.id); },
+  };
+  emit(false);
+}
+
+export async function openProject() {
+  const dir = await bridge.invoke<string | undefined>('dialog:folder');
+  if (!dir) return;
+  if (await store.change({ op: 'projectCreate', dir, shellId: state.settings.defaultShell || state.shells[0]?.id })) show('workspace');
 }
 
 export function closeSurfaces(ids: string[]) {
@@ -56,19 +69,22 @@ function show(view: string) {
 const font = (size: number) => store.updateSettings({ fontSize: Math.min(32, Math.max(8, size)) });
 
 export const commands: Command[] = [
-  { id: 'workspace.new', title: 'New Workspace', run: () => store.createWorkspace({}) },
+  { id: 'workspace.new', title: 'New Session', run: () => store.createWorkspace({}) },
+  { id: 'project.new', title: 'Open Folder as Project…', run: () => openProject() },
+  { id: 'project.settings', title: 'Project Settings', run: () => show('project') },
+  { id: 'surface.reopen', title: 'Reopen Closed Tab', run: () => store.reopenClosed() },
   {
-    id: 'workspace.newFolder', title: 'New Workspace in Folder…',
+    id: 'workspace.newFolder', title: 'New Session in Folder…',
     run: async () => {
       const cwd = await bridge.invoke<string | undefined>('dialog:folder');
       if (cwd) store.createWorkspace({ cwd });
     },
   },
-  { id: 'workspace.close', title: 'Close Workspace', run: () => closeWorkspaces([state.activeWorkspace]) },
-  { id: 'workspace.rename', title: 'Rename Workspace…', run: () => renameWorkspace(state.activeWorkspace) },
-  { id: 'workspace.pin', title: 'Pin or Unpin Workspace', run: () => store.togglePin(state.activeWorkspace) },
-  { id: 'workspace.next', title: 'Next Workspace', run: () => store.stepWorkspace(1) },
-  { id: 'workspace.prev', title: 'Previous Workspace', run: () => store.stepWorkspace(-1) },
+  { id: 'workspace.close', title: 'Delete Session', run: () => closeWorkspaces([state.activeWorkspace]) },
+  { id: 'workspace.rename', title: 'Rename Session…', run: () => renameWorkspace(state.activeWorkspace) },
+  { id: 'workspace.pin', title: 'Pin or Unpin Session', run: () => store.togglePin(state.activeWorkspace) },
+  { id: 'workspace.next', title: 'Next Session', run: () => store.stepWorkspace(1) },
+  { id: 'workspace.prev', title: 'Previous Session', run: () => store.stepWorkspace(-1) },
   { id: 'surface.new', title: 'New Tab (Terminal)', run: () => store.addSurface('terminal') },
   { id: 'browser.open', title: 'Open Browser in Split', run: () => store.splitPane('right', 'browser') },
   { id: 'browser.tab', title: 'New Tab (Browser)', run: () => store.addSurface('browser') },
@@ -92,9 +108,9 @@ export const commands: Command[] = [
   { id: 'pane.flash', title: 'Flash Focused Pane', run: () => { state.flash[store.focusedSurface().id] = Date.now(); emit(false); } },
   { id: 'sidebar.toggle', title: 'Toggle Sidebar', run: () => { state.sidebarVisible = !state.sidebarVisible; emit(); } },
   { id: 'search.open', title: 'Search Everything', hidden: true, run: () => overlay('search') },
-  { id: 'workspace.star', title: 'Star or Unstar Workspace', run: () => store.toggleStar(state.activeWorkspace) },
+  { id: 'workspace.star', title: 'Star or Unstar Session', run: () => store.toggleStar(state.activeWorkspace) },
   { id: 'palette.commands', title: 'Command Palette', hidden: true, run: () => overlay('palette') },
-  { id: 'palette.workspaces', title: 'Go to Workspace…', run: () => overlay('switcher') },
+  { id: 'palette.workspaces', title: 'Go to Session…', run: () => overlay('switcher') },
   { id: 'notifications.show', title: 'Show Notifications', run: () => overlay('notifications') },
   { id: 'notifications.jump', title: 'Jump to Latest Unread', run: () => store.jumpToUnread() },
   { id: 'notifications.clear', title: 'Clear All Notifications', run: () => { state.notifications = []; emit(); } },
@@ -109,7 +125,7 @@ export const commands: Command[] = [
   { id: 'theme.toggle', title: 'Toggle Light / Dark Theme', run: () => store.updateSettings({ theme: state.settings.theme === 'light' ? 'dark' : 'light' }) },
   { id: 'settings.open', title: 'Open Settings', run: () => show('settings') },
   ...([
-    ['workspace', 'Terminals'], ['canvas', 'Workflows'], ['profiles', 'Agent Profiles'], ['dashboard', 'Dashboard'], ['terminals', 'Terminal Table'],
+    ['workspace', 'Terminals'], ['map', 'Workflow Map'], ['canvas', 'Workflow Runner'], ['profiles', 'Agent Profiles'], ['dashboard', 'Dashboard'], ['terminals', 'Terminal Table'],
     ['resources', 'Resources'], ['network', 'Communication Network'], ['inbox', 'Agent Inbox'], ['focus', 'Focus Mode'], ['activity', 'Activity Timeline'],
     ['history', 'Search Terminal History'], ['snapshots', 'Snapshots'], ['files', 'Files'], ['git', 'Git'],
   ] as const).map(([view, title]) => ({ id: `view.${view}`, title: `Show ${title}`, run: () => show(view) })),
@@ -121,7 +137,7 @@ export const commands: Command[] = [
 
 export function run(id: string) {
   // Terminal commands bring the terminal view back first.
-  if (state.view !== 'workspace' && /^(workspace|surface|split|pane|browser|find|terminal)\./.test(id)) show('workspace');
+  if (state.view !== 'workspace' && !['workspace.next', 'workspace.prev'].includes(id) && /^(workspace|surface|split|pane|browser|find|terminal)\./.test(id)) show('workspace');
   const n = /^(workspace|surface)\.([1-9])$/.exec(id);
   if (n) {
     const i = Number(n[2]);

@@ -11,5 +11,5 @@
     "lib": ["es2023", "dom", "dom.iterable"],
     "types": ["node", "react"]
   },
-  "include": ["src"]
+  "include": ["src/renderer", "src/shared"]
 }

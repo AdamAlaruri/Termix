@@ -2,8 +2,8 @@
 import { useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import {
-  Boot, defaultSettings, GitMeta, LayoutNode, Notification, PaneNode, Settings, Shell, Surface, SurfaceKind,
-  SurfaceMeta, Workspace,
+  Boot, defaultSettings, GitMeta, LayoutNode, Notification, PaneNode, Project, Settings, Shell, Surface, SurfaceKind,
+  SurfaceMeta, Workspace, WorkspaceState,
 } from '../shared/types';
 import { bridge } from './bridge';
 import { addInbox } from './data';
@@ -11,6 +11,7 @@ import type { NoteCategory } from '../shared/types';
 import * as layout from './layout';
 import { uid } from './layout';
 import { sectionOf } from './sections';
+import { svc } from './svc';
 
 export interface MenuItem {
   label?: string;
@@ -26,8 +27,13 @@ export const state = {
   shells: [] as Shell[],
   home: '',
   windowsBuild: 0,
+  projects: [] as Project[],
+  /** Open sessions, in sidebar order. */
   workspaces: [] as Workspace[],
+  archived: [] as Workspace[],
   activeWorkspace: '',
+  /** Sessions whose terminals exist in this window. The others start when first opened. */
+  opened: new Set<string>(),
   sidebarVisible: true,
   notifications: [] as Notification[],
   meta: {} as Record<string, SurfaceMeta>,
@@ -63,16 +69,18 @@ function render() {
   if (!changed || typeof document === 'undefined' || !document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return broadcast();
   const root = document.documentElement;
   root.classList.add('switching');
-  document.startViewTransition(() => flushSync(broadcast)).finished.finally(() => root.classList.remove('switching'));
+  const transition = document.startViewTransition(() => flushSync(broadcast));
+  // A second switch before the first has drawn skips it; the browser reports that as a rejection.
+  transition.ready.catch(() => {});
+  transition.finished.finally(() => root.classList.remove('switching'));
 }
 
 export function emit(persist = true) {
   version++;
+  if (state.activeWorkspace) state.opened.add(state.activeWorkspace);
   render();
-  if (persist && state.ready) {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveSession, 400);
-  }
+  // Not restarted by later changes, or a chatty terminal would postpone saving for ever.
+  if (persist && state.ready && saveTimer === undefined) saveTimer = setTimeout(saveSession, 400);
 }
 
 export function useStore() {
@@ -81,12 +89,58 @@ export function useStore() {
 }
 
 export function saveSession() {
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  if (!state.ready) return;
   bridge.send('session:save', {
-    version: 1,
-    workspaces: state.workspaces,
-    activeWorkspace: state.activeWorkspace,
+    sessions: [...state.workspaces, ...state.archived].map(({ status, progress, log, ...w }) => w),
+    activeSession: state.activeWorkspace,
     sidebarVisible: state.sidebarVisible,
   });
+}
+
+/** Takes over what Rust decided, keeping the live objects so layouts and terminals are untouched. */
+function adopt(next: WorkspaceState) {
+  const live = new Map([...state.workspaces, ...state.archived].map((w) => [w.id, w]));
+  const sessions = next.sessions.map((from) => {
+    const w = live.get(from.id);
+    if (!w) return { ...from, status: [] } as Workspace;
+    Object.assign(w, { projectId: from.projectId, starred: from.starred, archived: from.archived, name: from.name, color: from.color });
+    return w;
+  });
+  // Terminals of deleted or archived sessions that were never opened here may still run in the session host.
+  const open = new Set(sessions.filter((w) => !w.archived).map((w) => w.id));
+  for (const [id, w] of live) {
+    if (open.has(id)) continue;
+    state.opened.delete(id);
+    for (const surface of Object.keys(w.surfaces)) {
+      if (state.alive.delete(surface)) bridge.send('pty:kill', surface);
+      delete state.agentState[surface];
+    }
+    state.notifications = state.notifications.filter((n) => n.workspaceId !== id);
+  }
+  const order = new Map(next.projects.map((p, i) => [p.id, i]));
+  const hidden = new Set(next.projects.filter((p) => p.archived).map((p) => p.id));
+  state.projects = next.projects;
+  state.workspaces = sessions.filter((w) => !w.archived && !hidden.has(w.projectId)).sort((a, b) => order.get(a.projectId)! - order.get(b.projectId)!);
+  state.archived = sessions.filter((w) => w.archived || hidden.has(w.projectId));
+  state.activeWorkspace = next.activeSession;
+}
+
+/** A structural change. Rust applies it to the latest layouts and returns the result. */
+export async function change(op: Record<string, unknown>): Promise<boolean> {
+  saveSession();
+  try {
+    const next = await svc<WorkspaceState>('ws', op);
+    adopt(next);
+    state.find = null;
+    emit();
+    return true;
+  } catch (e) {
+    state.prompt = { title: 'That did not work', detail: (e as Error).message, ok: () => {} };
+    emit(false);
+    return false;
+  }
 }
 
 export function init(boot: Boot) {
@@ -97,29 +151,35 @@ export function init(boot: Boot) {
   state.restored = boot.scrollback;
   state.alive = new Set(boot.alive);
   state.version = boot.version;
-  if (boot.session) {
-    state.workspaces = boot.session.workspaces.map((w) => ({ ...w, status: [], progress: undefined, log: undefined }));
-    state.activeWorkspace = boot.session.activeWorkspace;
-    state.sidebarVisible = boot.session.sidebarVisible;
-    for (const w of state.workspaces) for (const s of Object.values(w.surfaces)) delete s.exitCode;
-    if (!state.workspaces.some((w) => w.id === state.activeWorkspace)) state.activeWorkspace = state.workspaces[0].id;
-  } else {
-    createWorkspace({});
+  state.sidebarVisible = boot.workspace.sidebarVisible;
+  adopt(boot.workspace);
+  for (const w of [...state.workspaces, ...state.archived]) {
+    for (const s of Object.values(w.surfaces)) delete s.exitCode;
+    // Sessions with processes still running are attached at once, so their output and alerts arrive.
+    if (Object.keys(w.surfaces).some((id) => state.alive.has(id))) state.opened.add(w.id);
   }
-  // Processes that are running but not in the saved layout (for example after a crash) get their own workspace.
-  const orphans = boot.alive.filter((id) => !state.workspaces.some((w) => w.surfaces[id]));
+  // Processes that are running but not in the saved layout (for example after a crash) get their own session.
+  const orphans = boot.alive.filter((id) => !ownerOf(id) && !state.archived.some((w) => w.surfaces[id]));
   if (orphans.length) {
     const surfaces = Object.fromEntries(orphans.map((id) => [id, { id, kind: 'terminal' as const, title: '' }]));
     const pane: PaneNode = { type: 'pane', id: uid(), surfaces: orphans, active: orphans[0] };
-    state.workspaces.push({ id: uid(), name: 'Recovered sessions', cwd: state.home, root: pane, focusedPane: pane.id, surfaces, status: [] });
+    const id = uid();
+    state.workspaces.push({ id, projectId: active().projectId, name: 'Recovered sessions', cwd: state.home, root: pane, focusedPane: pane.id, surfaces, status: [] });
+    state.opened.add(id);
   }
+  if (boot.notice) state.prompt = { title: 'Workspace recovered', detail: boot.notice, ok: () => {} };
+  const view = active()?.view;
+  if (view) state.view = view;
   state.ready = true;
   emit();
 }
 
 // ---- lookups ----
 
-export const active = () => state.workspaces.find((w) => w.id === state.activeWorkspace)!;
+export const active = () => state.workspaces.find((w) => w.id === state.activeWorkspace) ?? state.workspaces[0];
+export const project = (id: string) => state.projects.find((p) => p.id === id);
+export const activeProject = () => project(active().projectId)!;
+export const sessionsOf = (projectId: string) => state.workspaces.filter((w) => w.projectId === projectId);
 export const workspace = (id: string) => state.workspaces.find((w) => w.id === id);
 export const ownerOf = (surfaceId: string) => state.workspaces.find((w) => w.surfaces[surfaceId]);
 export const paneOf = (w: Workspace, surfaceId: string) => layout.panes(w.root).find((p) => p.surfaces.includes(surfaceId));
@@ -164,39 +224,38 @@ function makeSurface(kind: SurfaceKind, init: Partial<Surface>): Surface {
   return { id: uid(), kind, title: '', ...init };
 }
 
-export function createWorkspace(opts: { name?: string; cwd?: string; shellId?: string; select?: boolean; profileId?: string }): Workspace {
+export function createWorkspace(opts: { name?: string; cwd?: string; shellId?: string; select?: boolean; profileId?: string; projectId?: string }): Workspace {
   const current = state.workspaces.length ? focusedSurface() : undefined;
-  const cwd = opts.cwd ?? current?.cwd ?? state.home;
+  const owner = project(opts.projectId ?? active().projectId)!;
+  const cwd = opts.cwd ?? (opts.projectId ? owner.dir : current?.cwd) ?? state.home;
   const shellId = opts.shellId ?? (state.settings.defaultShell || state.shells[0]?.id);
   const surface = makeSurface('terminal', { cwd, shellId, profileId: opts.profileId });
   const pane: PaneNode = { type: 'pane', id: uid(), surfaces: [surface.id], active: surface.id };
   const w: Workspace = {
-    id: uid(), name: opts.name, cwd, shellId, root: pane, focusedPane: pane.id,
-    surfaces: { [surface.id]: surface }, status: [],
+    id: uid(), projectId: owner.id, name: opts.name ?? `Session ${sessionsOf(owner.id).length + 1}`, cwd, shellId, root: pane,
+    focusedPane: pane.id, surfaces: { [surface.id]: surface }, status: [],
   };
-  const at = state.workspaces.findIndex((x) => x.id === state.activeWorkspace);
-  state.workspaces.splice(at + 1 || state.workspaces.length, 0, w);
-  if (opts.select !== false || !state.activeWorkspace) state.activeWorkspace = w.id;
+  // Kept beside its siblings, in the order Rust will save them.
+  const last = state.workspaces.map((x) => x.projectId).lastIndexOf(owner.id);
+  state.workspaces.splice(last < 0 ? state.workspaces.length : last + 1, 0, w);
+  owner.expanded = true;
+  state.opened.add(w.id);
+  if (opts.select !== false) { state.activeWorkspace = w.id; state.view = 'workspace'; }
   emit();
   return w;
 }
 
-export function closeWorkspace(id: string) {
-  const i = state.workspaces.findIndex((w) => w.id === id);
-  if (i < 0) return;
-  state.workspaces.splice(i, 1);
-  state.notifications = state.notifications.filter((n) => n.workspaceId !== id);
-  if (state.activeWorkspace === id) state.activeWorkspace = state.workspaces[Math.min(i, state.workspaces.length - 1)]?.id ?? '';
-  if (!state.workspaces.length) createWorkspace({ cwd: state.home });
-  markSeen();
-  emit();
-}
+export const closeWorkspace = (id: string) => change({ op: 'sessionDelete', id });
 
-export function selectWorkspace(id: string) {
-  if (!workspace(id)) return;
-  state.view = 'workspace';
+export function selectWorkspace(id: string, view?: string) {
+  const w = workspace(id);
+  if (!w) return;
+  // Each session comes back on the panel it was left on.
+  if (state.workspaces.some((x) => x.id === state.activeWorkspace)) active().view = state.view;
   state.activeWorkspace = id;
+  state.view = view ?? w.view ?? 'workspace';
   state.find = null;
+  state.menu = null;
   markSeen();
   emit();
 }
@@ -206,34 +265,19 @@ export function stepWorkspace(delta: number) {
   selectWorkspace(state.workspaces[(i + delta + state.workspaces.length) % state.workspaces.length].id);
 }
 
-export function moveWorkspace(id: string, to: number) {
-  const from = state.workspaces.findIndex((w) => w.id === id);
-  if (from < 0) return;
-  const [w] = state.workspaces.splice(from, 1);
-  state.workspaces.splice(Math.max(0, Math.min(to, state.workspaces.length)), 0, w);
-  emit();
-}
-
-/** Starred workspaces come first, then pinned ones. The list order is what the sidebar and Ctrl+1…9 use. */
-function regroup() {
-  const rank = (w: Workspace) => (w.starred ? 0 : w.pinned ? 1 : 2);
-  state.workspaces = [...state.workspaces].sort((a, b) => rank(a) - rank(b));
-}
+/** `to` is a position among the sessions of the same project. */
+export const moveWorkspace = (id: string, to: number) => change({ op: 'sessionMove', id, to: Math.max(0, to) });
 
 export function togglePin(id: string) {
   const w = workspace(id);
   if (!w) return;
   w.pinned = !w.pinned;
-  regroup();
   emit();
 }
 
 export function toggleStar(id: string) {
   const w = workspace(id);
-  if (!w) return;
-  w.starred = !w.starred;
-  regroup();
-  emit();
+  if (w) change({ op: 'sessionUpdate', id, patch: { starred: !w.starred } });
 }
 
 // ---- panes and surfaces ----
@@ -253,6 +297,7 @@ export function addSurface(kind: SurfaceKind, opts: SurfaceOptions = {}): Surfac
     startCommand: opts.startCommand,
   });
   w.surfaces[surface.id] = surface;
+  state.opened.add(w.id);
   pane.surfaces.splice(opts.index ?? pane.surfaces.indexOf(pane.active) + 1, 0, surface.id);
   pane.active = surface.id;
   w.focusedPane = pane.id;
@@ -269,6 +314,7 @@ export function splitPane(direction: layout.Direction, kind: SurfaceKind = 'term
     profileId: opts.profileId, agentProfileId: opts.agentProfileId, startCommand: opts.startCommand,
   });
   w.surfaces[surface.id] = surface;
+  state.opened.add(w.id);
   const pane: PaneNode = { type: 'pane', id: uid(), surfaces: [surface.id], active: surface.id };
   w.root = layout.split(w.root, target.id, direction, pane);
   w.focusedPane = pane.id;
@@ -296,10 +342,29 @@ export function closeSurface(surfaceId: string) {
   state.notifications = state.notifications.filter((n) => n.surfaceId !== surfaceId);
   delete state.agentState[surfaceId];
   if (state.find === surfaceId) state.find = null;
-  if (Object.keys(w.surfaces).length === 1) return closeWorkspace(w.id);
+  // Remembered so it can be reopened with its folder, shell and recent output.
+  w.closed = [...(w.closed ?? []), { surface: { ...w.surfaces[surfaceId] }, text: snapshotText(surfaceId) }].slice(-10);
+  // A session always has a terminal: closing the last one opens a fresh one in its place.
+  if (Object.keys(w.surfaces).length === 1) addSurface('terminal', { workspaceId: w.id, paneId: pane.id, cwd: project(w.projectId)?.dir });
   detach(w, pane, surfaceId);
   delete w.surfaces[surfaceId];
   markSeen();
+  emit();
+}
+
+/** Set by the terminal layer: the recent output of a live terminal. */
+let snapshotText = (_surfaceId: string): string | undefined => undefined;
+export const onSnapshot = (fn: typeof snapshotText) => { snapshotText = fn; };
+
+export function reopenClosed(workspaceId = state.activeWorkspace) {
+  const w = workspace(workspaceId);
+  const last = w?.closed?.pop();
+  if (!w || !last) return;
+  const { surface } = last;
+  const added = addSurface(surface.kind, { workspaceId: w.id, cwd: surface.cwd, shellId: surface.shellId, url: surface.url, profileId: surface.profileId, agentProfileId: surface.agentProfileId });
+  added.customTitle = surface.customTitle;
+  added.resume = surface.resume;
+  if (last.text) state.restored[added.id] = last.text;
   emit();
 }
 
@@ -318,6 +383,7 @@ export function selectSurface(surfaceId: string) {
   if (!w || !pane) return;
   state.view = 'workspace';
   state.activeWorkspace = w.id;
+  state.opened.add(w.id);
   pane.active = surfaceId;
   w.focusedPane = pane.id;
   if (w.zoomedPane && w.zoomedPane !== pane.id) w.zoomedPane = undefined;
@@ -419,9 +485,7 @@ export function notify(surfaceId: string, body: string, title?: string, category
   state.notifications.length = Math.min(state.notifications.length, 200);
   state.flash[surfaceId] = Date.now();
   if (inbox) addInbox({ category, title: heading, body, workspaceId: w.id, surfaceId, read });
-  if (!read && state.settings.reorderOnNotification && !w.pinned && !w.starred) {
-    moveWorkspace(w.id, state.workspaces.filter((x) => x.pinned || x.starred).length);
-  }
+  if (!read && state.settings.reorderOnNotification && !w.pinned && !w.starred && sessionsOf(w.projectId)[0] !== w) moveWorkspace(w.id, 0);
   if (!read && state.settings.desktopNotifications) bridge.send('notify', { title: heading, body, workspaceId: w.id, surfaceId });
   emit();
 }

@@ -4,12 +4,8 @@ import fs from 'node:fs';
 fs.rmSync('dist', { recursive: true, force: true });
 fs.mkdirSync('dist', { recursive: true });
 
-const node = { bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron', 'node-pty'], logLevel: 'warning', loader: { '.ps1': 'text' } };
+const node = { bundle: true, platform: 'node', format: 'cjs', target: 'node22', logLevel: 'warning' };
 await Promise.all([
-  esbuild.build({ ...node, entryPoints: ['src/main/main.ts'], outfile: 'dist/main.js' }),
-  esbuild.build({ ...node, entryPoints: ['src/main/ptyhost.ts'], outfile: 'dist/ptyhost.js' }),
-  esbuild.build({ ...node, entryPoints: ['src/preload.ts'], outfile: 'dist/preload.js' }),
-  esbuild.build({ ...node, entryPoints: ['src/cli/termix.ts'], outfile: 'dist/cli.js' }),
   esbuild.build({ ...node, entryPoints: ['src/renderer/layout.ts'], outfile: 'dist/layout.js' }),
   esbuild.build({ ...node, entryPoints: ['src/renderer/views/canvasModel.ts'], outfile: 'dist/canvasModel.js' }),
   esbuild.build({

@@ -1,11 +1,12 @@
 //! ConPTY sessions, the background session host that keeps them alive, and shell detection.
-use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, PtySize};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
@@ -24,10 +25,17 @@ pub struct Launch { pub file: String, pub args: Vec<String>, pub cwd: String, pu
 
 pub enum Output { Data(String, String), Exit(String, i32) }
 
-struct Session { master: Box<dyn MasterPty + Send>, writer: Box<dyn Write + Send>, killer: Box<dyn ChildKiller + Send + Sync>, pid: u32, serial: u64, ring: String, shell_id: String, cwd: String }
+/// The caller never waits on a console: input is queued for a writer thread and the newest size for a resize
+/// thread, which also owns the console handle and so is the one that closes it. A shell that stops reading
+/// therefore stalls only itself.
+struct Session { size: Arc<Mutex<Option<PtySize>>>, wake: SyncSender<()>, input: SyncSender<Vec<u8>>, killer: Box<dyn ChildKiller + Send + Sync>, pid: u32, serial: u64, ring: String, shell_id: String, cwd: String }
+
+/// Input chunks that may wait for one terminal before more is dropped.
+const INPUT_QUEUE: usize = 1024;
+pub const OUTPUT_QUEUE: usize = 256;
 
 #[derive(Clone)]
-pub struct Ptys { map: Arc<Mutex<(u64, HashMap<String, Session>)>>, out: mpsc::UnboundedSender<Output> }
+pub struct Ptys { map: Arc<Mutex<(u64, HashMap<String, Session>)>>, out: mpsc::Sender<Output> }
 
 fn trim_front(s: &mut String, max: usize) {
     if s.len() > max {
@@ -38,7 +46,7 @@ fn trim_front(s: &mut String, max: usize) {
 }
 
 impl Ptys {
-    pub fn new(out: mpsc::UnboundedSender<Output>) -> Self { Self { map: Default::default(), out } }
+    pub fn new(out: mpsc::Sender<Output>) -> Self { Self { map: Default::default(), out } }
 
     /// Returns {pid, shellId, cwd}, plus attached and replay for a session that is already running.
     pub fn spawn(&self, id: &str, l: &Launch, cols: u16, rows: u16, reattach: bool) -> Result<Value, String> {
@@ -57,13 +65,23 @@ impl Ptys {
         cmd.cwd(&l.cwd);
         let mut child = pair.slave.spawn_command(cmd).map_err(|e| err(&e))?;
         let mut reader = pair.master.try_clone_reader().map_err(|e| err(&e))?;
-        let writer = pair.master.take_writer().map_err(|e| err(&e))?;
+        let mut writer = pair.master.take_writer().map_err(|e| err(&e))?;
+        let (input, queued) = sync_channel::<Vec<u8>>(INPUT_QUEUE);
+        // Ends when the session is removed from the map, which drops the sender.
+        std::thread::spawn(move || while let Ok(data) = queued.recv() { if writer.write_all(&data).and_then(|_| writer.flush()).is_err() { break; } });
         let pid = child.process_id().unwrap_or(0);
+        let size: Arc<Mutex<Option<PtySize>>> = Default::default();
+        let (wake, woken) = sync_channel::<()>(1);
+        let (latest, master) = (size.clone(), pair.master);
+        std::thread::spawn(move || while woken.recv().is_ok() {
+            let next = latest.lock().unwrap().take();
+            if let Some(next) = next { let _ = master.resize(next); }
+        });
         let serial = {
             let mut m = self.map.lock().unwrap();
             m.0 += 1;
             let serial = m.0;
-            m.1.insert(id.into(), Session { master: pair.master, writer, killer: child.clone_killer(), pid, serial, ring: String::new(), shell_id: l.shell_id.clone(), cwd: l.cwd.clone() });
+            m.1.insert(id.into(), Session { size, wake, input, killer: child.clone_killer(), pid, serial, ring: String::new(), shell_id: l.shell_id.clone(), cwd: l.cwd.clone() });
             serial
         };
         let (me, key) = (self.clone(), id.to_string());
@@ -78,45 +96,62 @@ impl Ptys {
                 if valid == 0 { continue; }
                 let text = String::from_utf8_lossy(&pending[..valid]).into_owned();
                 pending.drain(..valid);
-                let mut m = me.map.lock().unwrap();
-                match m.1.get_mut(&key) {
+                match me.map.lock().unwrap().1.get_mut(&key) {
                     Some(s) if s.serial == serial => { s.ring.push_str(&text); trim_front(&mut s.ring, RING); }
                     _ => break,
                 }
-                let _ = me.out.send(Output::Data(key.clone(), text));
+                // Waits when the window is behind, which in turn slows the program down.
+                if me.out.blocking_send(Output::Data(key.clone(), text)).is_err() { break; }
             }
         });
         let (me, key) = (self.clone(), id.to_string());
         std::thread::spawn(move || {
             let code = child.wait().map(|s| s.exit_code() as i32).unwrap_or(-1);
             std::thread::sleep(std::time::Duration::from_millis(100)); // let the last output arrive
-            let mut m = me.map.lock().unwrap();
-            if m.1.get(&key).is_some_and(|s| s.serial == serial) {
-                m.1.remove(&key);
-                let _ = me.out.send(Output::Exit(key, code));
-            }
+            let gone = {
+                let mut m = me.map.lock().unwrap();
+                if m.1.get(&key).is_some_and(|s| s.serial == serial) { m.1.remove(&key) } else { None }
+            };
+            // Closing the console can wait for its output to drain, so it happens after the lock is released.
+            if gone.is_some() { let _ = me.out.blocking_send(Output::Exit(key, code)); }
         });
         Ok(json!({"pid": pid, "shellId": l.shell_id, "cwd": l.cwd}))
     }
 
     pub fn write(&self, id: &str, data: &str) {
-        if let Some(s) = self.map.lock().unwrap().1.get_mut(id) { let _ = s.writer.write_all(data.as_bytes()); }
+        let Some(input) = self.map.lock().unwrap().1.get(id).map(|s| s.input.clone()) else { return };
+        if let Err(TrySendError::Full(_)) = input.try_send(data.as_bytes().to_vec()) { crate::log::warn("pty.input_dropped", json!({"surface": id})); }
     }
     pub fn resize(&self, id: &str, cols: u16, rows: u16) {
-        if let Some(s) = self.map.lock().unwrap().1.get(id) { let _ = s.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }); }
+        let Some((size, wake)) = self.map.lock().unwrap().1.get(id).map(|s| (s.size.clone(), s.wake.clone())) else { return };
+        *size.lock().unwrap() = Some(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
+        let _ = wake.try_send(()); // a full queue means a wake-up is already on its way
     }
+    /// Ends the shell and everything it started, so agents and dev servers do not linger.
     pub fn kill(&self, id: &str) {
         let s = self.map.lock().unwrap().1.remove(id);
-        if let Some(mut s) = s { let _ = s.killer.kill(); }
+        if let Some(mut s) = s {
+            std::thread::spawn(move || {
+                if s.pid != 0 { let _ = std::process::Command::new("taskkill").args(["/pid", &s.pid.to_string(), "/t", "/f"]).creation_flags(NO_WINDOW).output(); }
+                let _ = s.killer.kill();
+            });
+        }
+    }
+    /// For shutdown: waits until the processes are gone.
+    pub fn kill_all(&self) {
+        let all: Vec<Session> = { let mut m = self.map.lock().unwrap(); std::mem::take(&mut m.1).into_values().collect() };
+        for mut s in all {
+            if s.pid != 0 { let _ = std::process::Command::new("taskkill").args(["/pid", &s.pid.to_string(), "/t", "/f"]).creation_flags(NO_WINDOW).output(); }
+            let _ = s.killer.kill();
+        }
     }
     pub fn pids(&self) -> Vec<(String, u32)> { self.map.lock().unwrap().1.iter().map(|(k, s)| (k.clone(), s.pid)).collect() }
-    pub fn kill_all(&self) { for (id, _) in self.pids() { self.kill(&id); } }
 }
 
 /// The `--ptyhost` process. One authenticated client at a time; exits after 30 idle seconds.
 pub async fn host(pipe: &str, token_file: &str) {
     let token = std::fs::read_to_string(token_file).unwrap_or_default().trim().to_string();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::channel(OUTPUT_QUEUE);
     let ptys = Ptys::new(tx);
     let client: Arc<Mutex<Option<(u64, mpsc::UnboundedSender<String>)>>> = Default::default();
     let c = client.clone();
@@ -172,14 +207,14 @@ pub async fn host(pipe: &str, token_file: &str) {
 /// The app's view of all sessions: local ones and those in the host.
 pub struct Manager {
     local: Ptys,
-    out: mpsc::UnboundedSender<Output>,
+    out: mpsc::Sender<Output>,
     host: Mutex<Option<mpsc::UnboundedSender<String>>>,
     remote: Mutex<HashMap<String, u32>>,
     waiting: Mutex<(u64, HashMap<u64, oneshot::Sender<Value>>)>,
 }
 
 impl Manager {
-    pub fn new(out: mpsc::UnboundedSender<Output>) -> Arc<Self> {
+    pub fn new(out: mpsc::Sender<Output>) -> Arc<Self> {
         Arc::new(Self { local: Ptys::new(out.clone()), out, host: Default::default(), remote: Default::default(), waiting: Default::default() })
     }
 
@@ -209,13 +244,14 @@ impl Manager {
                 let Ok(mut m) = serde_json::from_str::<Value>(&line) else { continue };
                 let id = m["id"].as_str().unwrap_or_default().to_string();
                 match m["type"].as_str() {
-                    Some("data") => { let _ = me.out.send(Output::Data(id, m["data"].as_str().unwrap_or_default().into())); }
-                    Some("exit") => { me.remote.lock().unwrap().remove(&id); let _ = me.out.send(Output::Exit(id, m["code"].as_i64().unwrap_or(-1) as i32)); }
+                    Some("data") => { let _ = me.out.send(Output::Data(id, m["data"].as_str().unwrap_or_default().into())).await; }
+                    Some("exit") => { me.remote.lock().unwrap().remove(&id); let _ = me.out.send(Output::Exit(id, m["code"].as_i64().unwrap_or(-1) as i32)).await; }
                     _ => if let Some(w) = me.waiting.lock().unwrap().1.remove(&m["req"].as_u64().unwrap_or(0)) { let _ = w.send(m["value"].take()); },
                 }
             }
             me.host.lock().unwrap().take();
-            for (id, _) in std::mem::take(&mut *me.remote.lock().unwrap()) { let _ = me.out.send(Output::Exit(id, -1)); }
+            let lost = std::mem::take(&mut *me.remote.lock().unwrap());
+            for (id, _) in lost { let _ = me.out.send(Output::Exit(id, -1)).await; }
         });
         let list = self.ask(json!({"type": "list"})).await;
         let mut remote = self.remote.lock().unwrap();
@@ -361,4 +397,81 @@ pub fn launch_spec(shells: &[Shell], o: &Value, profile: &Value, extra: Vec<(&st
         args.extend(["--cd".into(), cwd.clone()]);
     }
     Launch { file: custom.unwrap_or_else(|| shell.path.clone()), args, cwd, env, shell_id: shell.id.clone() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn cmd() -> Launch {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        Launch { file: format!("{root}\\System32\\cmd.exe"), args: vec![], cwd: std::env::temp_dir().to_string_lossy().into_owned(), env: std::env::vars().collect(), shell_id: "cmd".into() }
+    }
+
+    /// Reads output, answering the cursor query ConPTY sends at start, until `want` appears.
+    fn until(ptys: &Ptys, rx: &mut mpsc::Receiver<Output>, id: &str, want: &str) -> bool {
+        let start = Instant::now();
+        let mut seen = String::new();
+        while start.elapsed() < Duration::from_secs(20) {
+            match rx.try_recv() {
+                Ok(Output::Data(who, data)) if who == id => {
+                    if data.contains("\x1b[6n") { ptys.write(id, "\x1b[1;1R"); }
+                    seen.push_str(&data);
+                    if seen.contains(want) { return true; }
+                }
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn spawn_write_reattach_and_kill() {
+        let (tx, mut rx) = mpsc::channel(OUTPUT_QUEUE);
+        let ptys = Ptys::new(tx);
+        ptys.spawn("a", &cmd(), 80, 24, false).unwrap();
+        ptys.write("a", "echo termix-%RANDOM%-ok\r");
+        assert!(until(&ptys, &mut rx, "a", "-ok"));
+        let again = ptys.spawn("a", &cmd(), 80, 24, true).unwrap();
+        assert_eq!(again["attached"], true);
+        ptys.kill("a");
+        assert!(ptys.pids().is_empty());
+    }
+
+    /// Every shell the menu offers must start, take input and be cleaned up.
+    #[test]
+    fn every_installed_shell_runs() {
+        for found in detect_shells() {
+            let (tx, mut rx) = mpsc::channel(OUTPUT_QUEUE);
+            let ptys = Ptys::new(tx);
+            let launch = Launch { file: found.path.clone(), args: found.args.clone(), shell_id: found.id.clone(), ..cmd() };
+            ptys.spawn("s", &launch, 120, 24, false).unwrap_or_else(|e| panic!("{}: {e}", found.name));
+            // The quotes are removed by the shell, so the echoed command line does not match.
+            ptys.write("s", "echo ter''mix-ran\r");
+            let want = if found.id == "cmd" { "ter''mix-ran" } else { "termix-ran" };
+            assert!(until(&ptys, &mut rx, "s", want), "{} did not answer", found.name);
+            println!("shell ok: {}", found.name);
+            ptys.kill("s");
+            assert!(ptys.pids().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_flooded_terminal_never_blocks_the_caller() {
+        let (tx, mut rx) = mpsc::channel(OUTPUT_QUEUE);
+        let ptys = Ptys::new(tx);
+        ptys.spawn("busy", &cmd(), 80, 24, false).unwrap();
+        ptys.spawn("other", &cmd(), 80, 24, false).unwrap();
+        ptys.write("busy", "ping -n 30 127.0.0.1 > nul\r");
+        let big = "x".repeat(64 * 1024);
+        let start = Instant::now();
+        for i in 0..2000 { ptys.write("busy", &big); ptys.resize("busy", 80 + (i % 5), 24); }
+        assert!(start.elapsed() < Duration::from_secs(10), "took {:?}", start.elapsed());
+        ptys.write("other", "echo still-%OS%\r");
+        assert!(until(&ptys, &mut rx, "other", "still-Windows_NT"));
+        ptys.kill_all();
+        assert!(ptys.pids().is_empty());
+    }
 }

@@ -23,6 +23,8 @@ const HELP: &str = "termix <command> [options]
   agent list|status                   agent launch PROFILE [TASK]
   agent send --to ID TEXT             file open PATH[:LINE]
   workflow list|runs|cancel RUN       browser open URL
+  map show [--session ID]             print a workflow map (project map without --session)
+  map import [--session ID]           hand a map to Termix: JSON {nodes,edges} on stdin
   claude-hook                         (reads a Claude Code hook event on stdin)
   hooks setup                         add Claude Code hooks to ~/.claude/settings.json
 
@@ -85,6 +87,11 @@ fn run() -> Result<(), String> {
     // Commands act on the calling terminal unless told otherwise.
     for (k, name) in [("surface", "TERMIX_SURFACE_ID"), ("workspace", "TERMIX_WORKSPACE_ID")] {
         if let (false, Ok(v)) = (params.contains_key(k), var(name)) { params.insert(k.into(), v.into()); }
+    }
+    if command == "map" && params["words"][0] == "import" {
+        let mut input = String::new();
+        std::io::stdin().read_to_string(&mut input).map_err(|e| e.to_string())?;
+        params.insert("data".into(), input.into());
     }
     if command == "claude-hook" {
         if var("TERMIX_SURFACE_ID").is_err() { return Ok(()); }

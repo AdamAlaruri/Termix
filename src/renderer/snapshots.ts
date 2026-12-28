@@ -2,6 +2,7 @@
 import type { Workspace } from '../shared/types';
 import { data, loadKv, save } from './data';
 import { panes, uid } from './layout';
+import * as store from './store';
 import { emit, state } from './store';
 import { svc } from './svc';
 
@@ -37,11 +38,17 @@ export async function load(id: string): Promise<SnapshotData> {
   return JSON.parse((await svc<{ data: string }>('snapshot', id)).data);
 }
 
-export function restore(s: SnapshotData) {
+export async function restore(s: SnapshotData) {
   if (!s.workspaces?.length) throw new Error('not a workspace snapshot');
   // Tabs that survive keep their id, so their running process stays attached.
-  state.workspaces = s.workspaces.map((w) => ({ ...w, status: [] }));
+  const wanted = new Set(s.workspaces.map((w) => w.id));
+  const removed = state.workspaces.filter((w) => !wanted.has(w.id)).map((w) => w.id);
+  await store.change({ op: 'revive', ids: [...wanted] });
+  const fallback = store.active().projectId;
+  state.workspaces = s.workspaces.map((w) => ({ ...w, projectId: store.project(w.projectId) ? w.projectId : fallback, archived: false, status: [] }));
   state.activeWorkspace = state.workspaces.some((w) => w.id === s.activeWorkspace) ? s.activeWorkspace : state.workspaces[0].id;
+  state.archived = state.archived.filter((w) => !wanted.has(w.id));
+  for (const id of removed) await store.change({ op: 'sessionDelete', id });
   loadKv({ diagrams: s.diagrams, workflows: s.workflows, profiles: s.profiles, terminalProfiles: s.terminalProfiles });
   (['diagrams', 'workflows', 'profiles', 'terminalProfiles'] as const).forEach(save);
   state.view = 'workspace';

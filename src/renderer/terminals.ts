@@ -122,6 +122,7 @@ async function start(surfaceId: string, restoring = false) {
   });
   if (!terminals.has(surfaceId)) return void bridge.send('pty:kill', surfaceId); // closed while starting
   if (result.error) {
+    if (!terminals.has(surfaceId)) return;
     handle.dead = true;
     handle.term.write(`\x1b[31mCould not start the shell: ${result.error}\x1b[0m\r\nPress Enter to retry.\r\n`);
     return;
@@ -278,9 +279,17 @@ export function exited(id: string, code: number) {
   store.notify(id, `Process exited with code ${code}`, undefined, 'error');
 }
 
+const text = (h: Handle) => h.serialize.serialize({ scrollback: 2000, excludeAltBuffer: true, excludeModes: true }).replace(/(\r\n|\x1b\[\d*[A-Z]|\s)+$/, '');
+
+store.onSnapshot((id) => { const h = terminals.get(id); return h && text(h).slice(-20_000); });
+
 export function dispose(id: string) {
   const h = terminals.get(id);
   if (!h) return;
+  // Unarchiving a session in the same run brings its output back.
+  if (store.ownerOf(id) === undefined) { const t = text(h); if (t) state.restored[id] = t; }
+  state.alive.delete(id);
+  dirty.delete(id);
   terminals.delete(id);
   bridge.send('pty:kill', id);
   h.observer.disconnect();
@@ -295,12 +304,17 @@ export function applySettings() {
   }
 }
 
+/** Terminals with output since the last save. */
+export const dirty = new Set<string>();
+
 export function saveScrollback() {
   const map: Record<string, string> = {};
-  for (const [id, h] of terminals) {
-    const text = h.serialize.serialize({ scrollback: 2000, excludeAltBuffer: true, excludeModes: true }).replace(/(\r\n|\x1b\[\d*[A-Z]|\s)+$/, '');
-    if (text) map[id] = text;
+  for (const id of dirty) {
+    const h = terminals.get(id);
+    const t = h && text(h);
+    if (t) map[id] = t;
   }
-  const keep = state.workspaces.flatMap((w) => Object.keys(w.surfaces));
+  dirty.clear();
+  const keep = [...state.workspaces, ...state.archived].flatMap((w) => Object.keys(w.surfaces));
   bridge.send('scrollback:save', map, keep);
 }

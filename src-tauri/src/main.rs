@@ -2,8 +2,11 @@
 //! Window, renderer channels, the CLI pipe and process metadata.
 mod browser;
 mod db;
+mod log;
+mod map;
 mod pty;
 mod services;
+mod store;
 mod workflow;
 
 use db::Db;
@@ -33,12 +36,22 @@ pub struct App {
     pub token: String,
     pub pipe: String,
     pub kill_on_quit: AtomicBool,
+    pub store: Arc<store::Store>,
+    /// Agent running in each terminal, as last seen by the process watcher.
+    pub agents: Mutex<HashMap<String, String>>,
+    /// Maps Claude is working on, and a lock so map files have one writer at a time.
+    pub mapping: Mutex<HashSet<String>>,
+    pub map_files: Mutex<()>,
+    /// Ordered background writer, so saving never runs on the window's thread.
+    io: std::sync::mpsc::Sender<Save>,
     alive: Vec<String>,
     emit: Emit,
     flushed: AtomicBool,
     pending: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     prs: Mutex<HashMap<String, (Instant, Value)>>,
 }
+
+enum Save { Scrollback(Value, Value), Settings(Value), Barrier(std::sync::mpsc::Sender<()>) }
 
 fn s(v: &Value) -> &str { v.as_str().unwrap_or_default() }
 
@@ -116,6 +129,7 @@ fn watch_processes(app: Arc<App>) {
                 found.truncate(6);
                 out.insert(surface, json!({"agent": agent, "busy": busy, "ports": found, "procs": list, "cpu": cpu, "mem": mem}));
             }
+            *app.agents.lock().unwrap() = out.iter().filter_map(|(k, v)| Some((k.clone(), v["agent"].as_str()?.to_string()))).collect();
             (app.emit)("meta", vec![Value::Object(out)]);
             std::thread::sleep(Duration::from_secs(3));
         }
@@ -167,12 +181,12 @@ fn send(handle: AppHandle, webview: tauri::Webview, app: tauri::State<'_, Arc<Ap
         "pty:write" => app.ptys.write(text(0), text(1)),
         "pty:resize" => app.ptys.resize(text(0), num(1), num(2)),
         "pty:kill" => app.ptys.kill(text(0)),
-        "session:save" => services::write_atomic(&app.dir.join("session.json"), &arg(0).to_string()),
-        "scrollback:save" => services::save_scrollback(&app.dir, &arg(0), &arg(1)),
+        // Updates memory only; the saver thread writes it out.
+        "session:save" => app.store.sync(&arg(0)),
+        "scrollback:save" => { let _ = app.io.send(Save::Scrollback(arg(0), arg(1))); }
         "settings:save" => {
             let conf = arg(0);
-            services::write_atomic(&app.dir.join("settings.json"), &serde_json::to_string_pretty(&conf).unwrap_or_default());
-            app.db.lock().unwrap().history_on = conf["historyEnabled"] != false;
+            let _ = app.io.send(Save::Settings(conf.clone()));
             if let Some(w) = window { let _ = w.set_theme(match s(&conf["theme"]) { "dark" => Some(tauri::Theme::Dark), "light" => Some(tauri::Theme::Light), _ => None }); }
         }
         "clipboard:write" => { let _ = arboard::Clipboard::new().and_then(|mut c| c.set_text(text(0))); }
@@ -205,7 +219,7 @@ async fn call(handle: AppHandle, webview: tauri::Webview, app: tauri::State<'_, 
     // Everything else may block on disk, git or a dialog.
     tauri::async_runtime::spawn_blocking(move || match channel.as_str() {
         "boot" => Ok(json!({
-            "settings": services::settings(&app.dir), "session": services::session(&app.dir), "scrollback": services::scrollback(&app.dir),
+            "settings": services::settings(&app.dir), "workspace": app.store.value(), "notice": app.store.notice, "scrollback": services::scrollback(&app.dir),
             "shells": app.shells, "home": std::env::var("USERPROFILE").unwrap_or_default(),
             "windowsBuild": sysinfo::System::kernel_version().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0),
             "alive": app.alive, "kv": app.db.lock().unwrap().public_kv(), "version": env!("CARGO_PKG_VERSION"),
@@ -250,7 +264,11 @@ fn setup(handle: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     db.history_on = conf["historyEnabled"] != false;
     db.prune(conf["historyDays"].as_i64().unwrap_or(30));
     let db = Arc::new(Mutex::new(db));
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    log::init(&dir);
+    log::info("start", json!({"version": env!("CARGO_PKG_VERSION")}));
+    let store = Arc::new(store::Store::open(&dir));
+    let (io, saves) = std::sync::mpsc::channel::<Save>();
+    let (tx, mut rx) = mpsc::channel(pty::OUTPUT_QUEUE);
     let ptys = pty::Manager::new(tx);
     let alive = tauri::async_runtime::block_on(ptys.connect(&format!("{pipe}-host"), &token_file));
     let conf_dir = dir.clone();
@@ -258,6 +276,7 @@ fn setup(handle: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
     let app = Arc::new(App {
         dir, db, ptys, workflows, shells: pty::detect_shells(), token, pipe, alive, emit,
+        store: store.clone(), agents: Default::default(), mapping: Default::default(), map_files: Default::default(), io,
         kill_on_quit: AtomicBool::new(false), flushed: AtomicBool::new(false), pending: Default::default(), prs: Default::default(),
     });
     handle.manage(app.clone());
@@ -268,7 +287,8 @@ fn setup(handle: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         while let Some(first) = rx.recv().await {
             tokio::time::sleep(Duration::from_millis(8)).await;
             let mut batch = vec![first];
-            while let Ok(more) = rx.try_recv() { batch.push(more); if batch.len() > 500 { break; } }
+            // Bounded per message, so one busy terminal cannot stall the window.
+            while batch.len() < 16 { let Ok(more) = rx.try_recv() else { break }; batch.push(more); }
             let mut data: Vec<(String, String)> = vec![];
             let flush = |data: &mut Vec<(String, String)>| for (id, text) in data.drain(..) {
                 out.db.lock().unwrap().output(&id, &text);
@@ -283,6 +303,18 @@ fn setup(handle: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             flush(&mut data);
         }
     });
+    let writer = app.clone();
+    std::thread::spawn(move || while let Ok(save) = saves.recv() {
+        match save {
+            Save::Scrollback(map, keep) => services::save_scrollback(&writer.dir, &map, &keep),
+            Save::Settings(conf) => {
+                services::write_atomic(&writer.dir.join("settings.json"), &serde_json::to_string_pretty(&conf).unwrap_or_default());
+                writer.db.lock().unwrap().history_on = conf["historyEnabled"] != false;
+            }
+            Save::Barrier(done) => { let _ = done.send(()); }
+        }
+    });
+    std::thread::spawn(move || loop { std::thread::sleep(Duration::from_millis(500)); store.flush(); });
     let history = app.clone();
     std::thread::spawn(move || loop { std::thread::sleep(Duration::from_millis(1500)); history.db.lock().unwrap().flush(); });
     tauri::async_runtime::spawn(serve_cli(app.clone()));
@@ -296,8 +328,11 @@ fn main() {
         tokio::runtime::Runtime::new().expect("runtime").block_on(pty::host(&args[2], &args[3]));
         return;
     }
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|handle, _, _| { if let Some(w) = handle.get_window("main") { let _ = w.unminimize(); let _ = w.set_focus(); } }))
+    let mut builder = tauri::Builder::default();
+    if std::env::var_os("TERMIX_USER_DATA").is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|handle, _, _| { if let Some(w) = handle.get_window("main") { let _ = w.unminimize(); let _ = w.set_focus(); } }));
+    }
+    builder
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -323,6 +358,9 @@ fn main() {
             if let RunEvent::Exit = event {
                 let Some(app) = handle.try_state::<Arc<App>>() else { return };
                 app.workflows.stop_all();
+                app.store.flush();
+                let (done, wait) = std::sync::mpsc::channel();
+                if app.io.send(Save::Barrier(done)).is_ok() { let _ = wait.recv_timeout(Duration::from_secs(3)); }
                 app.db.lock().unwrap().flush();
                 app.ptys.close(app.kill_on_quit.load(Relaxed) || services::settings(&app.dir)["persistentSessions"] == false);
             }

@@ -246,6 +246,8 @@ function terminalMenu(id: string): MenuItem[] {
     { label: 'Clear Scrollback', keys: keysFor('terminal.clear'), run: () => run('terminal.clear') },
     { label: 'Open Folder in Explorer', run: () => bridge.send('open:folder', store.focusedSurface().cwd) },
     {},
+    { label: 'Rename Tab…', keys: keysFor('surface.rename'), run: () => renameSurface(id) },
+    { label: 'Reopen Closed Tab', keys: keysFor('surface.reopen'), disabled: !store.active().closed?.length, run: () => store.reopenClosed() },
     { label: 'Close Tab', keys: keysFor('surface.close'), run: () => closeSurfaces([id]) },
   ];
 }
@@ -267,7 +269,8 @@ export function Stage() {
   const dividers: React.ReactNode[] = [];
   const places = new Map<string, { rect: layout.Rect; visible: boolean; focused: boolean; pane: PaneNode }>();
 
-  for (const w of state.workspaces) {
+  const mounted = state.workspaces.filter((w) => state.opened.has(w.id));
+  for (const w of mounted) {
     const shown = w.id === state.activeWorkspace;
     const computed = layout.compute(w.root, area);
     for (const { pane, rect: tiled } of computed.panes) {
@@ -293,7 +296,7 @@ export function Stage() {
           </div>
           {unread && <div className="ring" />}
           {state.flash[active] > Date.now() - 1000 && <div key={state.flash[active]} className="ring flash" />}
-          {state.find === active && <FindBar key={active} id={active} />}
+          {state.find === active && terminals.terminals.has(active) && <FindBar key={active} id={active} />}
         </div>,
       );
     }
@@ -305,18 +308,22 @@ export function Stage() {
           const origin = ref.current!.getBoundingClientRect();
           target.setPointerCapture(e.pointerId);
           document.body.classList.add('dragging');
+          // At most one layout per frame.
+          let frame = 0;
+          let ratio = split.ratio;
+          const apply = () => { frame = 0; w.root = layout.setRatio(w.root, split.id, ratio); emit(); };
           const move = (m: PointerEvent) => {
-            const ratio = row ? (m.clientX - origin.x - bounds.x) / bounds.w : (m.clientY - origin.y - bounds.y) / bounds.h;
-            w.root = layout.setRatio(w.root, split.id, ratio);
-            emit();
+            ratio = row ? (m.clientX - origin.x - bounds.x) / bounds.w : (m.clientY - origin.y - bounds.y) / bounds.h;
+            frame ||= requestAnimationFrame(apply);
           };
           const up = () => {
             document.body.classList.remove('dragging');
             target.removeEventListener('pointermove', move);
-            target.removeEventListener('pointerup', up);
+            target.removeEventListener('lostpointercapture', up);
+            if (frame) { cancelAnimationFrame(frame); apply(); }
           };
           target.addEventListener('pointermove', move);
-          target.addEventListener('pointerup', up);
+          target.addEventListener('lostpointercapture', up);
         };
         dividers.push(
           <div
@@ -331,7 +338,7 @@ export function Stage() {
   }
 
   // Stable order: React must never move an existing host (a moved webview reloads).
-  const surfaces = state.workspaces.flatMap((w) => Object.values(w.surfaces)).sort((a, b) => a.id.localeCompare(b.id));
+  const surfaces = mounted.flatMap((w) => Object.values(w.surfaces)).sort((a, b) => a.id.localeCompare(b.id));
   const order = useRef<string[]>([]);
   const alive = new Set(surfaces.map((s) => s.id));
   order.current = [...order.current.filter((id) => alive.has(id)), ...surfaces.map((s) => s.id).filter((id) => !order.current.includes(id))];

@@ -19,6 +19,7 @@ import { Header } from './ui/Header';
 import { Overlays } from './ui/Overlays';
 import { Sidebar } from './ui/Sidebar';
 import { Stage } from './ui/Stage';
+import { Boundary } from './ui/Boundary';
 
 function App() {
   useStore();
@@ -40,13 +41,13 @@ function App() {
       <Header />
       <div className="app-body">
         <Rail />
-        {state.sidebarVisible && state.view === 'workspace' && <Sidebar />}
+        {state.sidebarVisible && (state.view === 'workspace' || state.view === 'map' || state.view === 'project') && <Boundary name="sidebar"><Sidebar /></Boundary>}
         <main>
-          <Stage />
-          <ViewHost />
+          <Boundary name="terminals"><Stage /></Boundary>
+          <Boundary name={state.view} key={state.view}><ViewHost /></Boundary>
         </main>
       </div>
-      <Overlays />
+      <Boundary name="dialog" key={state.overlay ?? ''}><Overlays /></Boundary>
     </div>
   );
 }
@@ -56,7 +57,7 @@ async function pollGit() {
   const dirs = new Set(state.workspaces.flatMap((w) => Object.values(w.surfaces)).map((s) => s.cwd).filter(Boolean) as string[]);
   let changed = false;
   for (const dir of dirs) {
-    const info = await bridge.invoke('git', dir);
+    const info = await bridge.invoke('git', dir).catch(() => ({}));
     if (JSON.stringify(info) !== JSON.stringify(state.git[dir])) { state.git[dir] = info as object; changed = true; }
   }
   if (changed) emit(false);
@@ -81,6 +82,7 @@ async function boot() {
   bridge.on('pty:data', (id: string, chunk: string) => {
     metrics.activity[id] = Date.now();
     terminals.terminals.get(id)?.term.write(chunk);
+    terminals.dirty.add(id);
   });
   bridge.on('pty:exit', (id: string, code: number) => terminals.exited(id, code));
   bridge.on('meta', (meta: Record<string, SurfaceMeta>) => {
@@ -112,6 +114,13 @@ async function boot() {
   window.addEventListener('dragover', (e) => e.preventDefault());
   window.addEventListener('drop', (e) => e.preventDefault());
   setInterval(terminals.saveScrollback, 15_000);
+  // A dragged tab that is moved is removed before its dragend fires, which would leave the drop zones
+  // covering every terminal. Any end of a drag, and any later click, clears them.
+  const endDrag = () => document.body.classList.remove('tab-drag', 'dragging');
+  for (const type of ['dragend', 'drop', 'pointerdown', 'pointercancel', 'blur']) window.addEventListener(type, endDrag, true);
+  // Errors outside rendering are recorded, not allowed to stop the app.
+  window.addEventListener('error', (e) => svc('log', 'error', String(e.message)).catch(() => {}));
+  window.addEventListener('unhandledrejection', (e) => svc('log', 'rejection', String(e.reason)).catch(() => {}));
   // Automatic checkpoints and configuration sync.
   let minutes = 0;
   setInterval(() => {

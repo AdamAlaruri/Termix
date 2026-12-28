@@ -63,7 +63,7 @@ function commandEntries(projectCommands: { name: string; command: string }[], cw
   return [
     ...projectCommands.map((p) => command(p.name, () => runProject(p.command), 'termix.json', 'play')),
     ...commands.filter((c) => !c.hidden).map((c) => command(c.title, c.run, keysFor(c.id))),
-    ...state.shells.map((s) => command(`New Workspace: ${s.name}`, () => { store.createWorkspace({ shellId: s.id }); }, undefined, 'plus')),
+    ...state.shells.map((s) => command(`New Session: ${s.name}`, () => { store.createWorkspace({ shellId: s.id }); }, undefined, 'plus')),
     ...data.terminalProfiles.map((p) => command(`New Terminal: ${p.name}`, () => openProfile(p), undefined, 'terminal')),
     ...data.hosts.map((h) => command(`Connect SSH: ${h.name}`, () => { openHost(h); }, undefined, 'globe')),
     ...pluginCommands().map((c) => command(c.title, c.run)),
@@ -91,7 +91,7 @@ function entriesFor(projectCommands: { name: string; command: string }[], cwd?: 
       },
     })),
     ...state.workspaces.map((w): Entry => ({
-      category: 'Workspaces', icon: w.starred ? 'star-full' : 'sidebar', title: store.workspaceTitle(w), hint: w.starred ? 'Starred' : undefined,
+      category: 'Workspaces', icon: w.starred ? 'star-full' : 'sidebar', title: `${store.project(w.projectId)?.name} / ${store.workspaceTitle(w)}`, hint: w.starred ? 'Starred' : undefined,
       run: () => store.selectWorkspace(w.id),
     })),
     ...terminals.map(({ w, s }): Entry => ({

@@ -11,10 +11,12 @@ import { Git } from './Git';
 import { Activity, History, Inbox, Snapshots } from './Records';
 import { Profiles } from './Profiles';
 import { SettingsView } from './Settings';
+import { MapView } from './MapView';
+import { ProjectSettings } from './ProjectSettings';
 import { Icon } from '../ui/icons';
 
 export const views: Record<string, () => React.ReactNode> = {
-  canvas: Canvas, dashboard: Dashboard, terminals: Terminals, resources: Resources, network: Network,
+  map: MapView, project: ProjectSettings, canvas: Canvas, dashboard: Dashboard, terminals: Terminals, resources: Resources, network: Network,
   inbox: Inbox, focus: Focus, activity: Activity, history: History, snapshots: Snapshots, files: Files, git: Git, profiles: Profiles, settings: SettingsView,
 };
 

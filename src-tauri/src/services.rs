@@ -94,11 +94,6 @@ pub fn settings(dir: &Path) -> Value {
     all
 }
 
-pub fn session(dir: &Path) -> Value {
-    let v = read_json(&dir.join("session.json"));
-    if v["version"] == 1 && v["workspaces"].as_array().is_some_and(|w| !w.is_empty()) { v } else { Value::Null }
-}
-
 pub fn scrollback(dir: &Path) -> Value {
     let files = fs::read_dir(dir.join("scrollback")).into_iter().flatten().flatten();
     Value::Object(files.filter_map(|f| Some((f.file_name().to_str()?.strip_suffix(".txt")?.to_string(), fs::read_to_string(f.path()).ok()?.into()))).collect())
@@ -304,7 +299,39 @@ pub fn svc(app: &App, handle: &tauri::AppHandle, method: &str, a: &[Value]) -> R
     let none = Ok(Value::Null);
     let done = |r: std::io::Result<()>| r.map(|_| Value::Null).map_err(e);
     match method {
+        "ws" => {
+            let gone = app.store.snapshot();
+            let next = app.store.apply(arg(0))?;
+            // Maps of deleted projects and sessions have no owner any more.
+            let now = app.store.snapshot();
+            for id in gone.sessions.iter().map(|s| &s.id).filter(|id| !now.sessions.iter().any(|s| &s.id == *id)) { crate::map::remove(&app.dir, id); }
+            for id in gone.projects.iter().map(|p| &p.id).filter(|id| !now.projects.iter().any(|p| &p.id == *id)) { crate::map::remove(&app.dir, id); }
+            Ok(next)
+        }
+        "mapGet" => map_get(app, text(0), arg(1) == true),
+        "mapEdit" => {
+            let change: crate::map::Edit = serde_json::from_value(arg(1)).map_err(|x| format!("invalid edit: {x}"))?;
+            let _files = app.map_files.lock().unwrap_or_else(|p| p.into_inner());
+            let mut map = crate::map::load(&app.dir, text(0));
+            crate::map::edit(&mut map, change)?;
+            crate::map::save(&app.dir, text(0), &map)?;
+            Ok(map_reply(app, text(0), &map))
+        }
+        "mapAi" => map_ai(app, text(0)),
+        "mapImport" => {
+            // An agent working in a terminal may hand in what it has learned.
+            let layer = crate::map::parse_reply(text(1))?;
+            let _files = app.map_files.lock().unwrap_or_else(|p| p.into_inner());
+            let mut map = crate::map::load(&app.dir, text(0));
+            map.ai = Some(layer);
+            map.ai_at = now();
+            map.fingerprint.clear();
+            crate::map::save(&app.dir, text(0), &map)?;
+            drop(_files);
+            map_get(app, text(0), true)
+        }
         "kvSet" => { if !["secrets", "runs"].contains(&text(0)) { db().set(text(0), &arg(1)); } none }
+        "log" => { crate::log::error("ui", json!({"where": text(0), "message": text(1).chars().take(2000).collect::<String>()})); none }
         "event" => { db().add_event(&arg(0)); none }
         "events" => Ok(db().rows("SELECT * FROM events ORDER BY time DESC, id DESC LIMIT ?", &[a.first().and_then(Value::as_i64).unwrap_or(500).into()])),
         "inboxPut" => { let i = arg(0); db().run("INSERT OR REPLACE INTO inbox(id, time, data) VALUES(?,?,?)", &[i["id"].clone(), i["time"].clone(), i.to_string().into()]); none }
@@ -394,7 +421,7 @@ pub fn svc(app: &App, handle: &tauri::AppHandle, method: &str, a: &[Value]) -> R
             let kv = db().public_kv();
             let kept: Map<String, Value> = SYNCED.iter().filter_map(|k| Some((k.to_string(), kv.get(*k)?.clone()))).collect();
             // Names and layout only: no terminal output, scrollback or credentials.
-            let mut spaces = session(&app.dir)["workspaces"].clone();
+            let mut spaces = app.store.value()["sessions"].clone();
             for w in spaces.as_array_mut().into_iter().flatten() {
                 w["status"] = json!([]);
                 if let Some(o) = w.as_object_mut() { o.remove("log"); o.remove("progress"); }
@@ -417,6 +444,83 @@ pub fn svc(app: &App, handle: &tauri::AppHandle, method: &str, a: &[Value]) -> R
         }
         _ => Err("unknown method".into()),
     }
+}
+
+fn map_reply(app: &App, owner: &str, map: &crate::map::Map) -> Value {
+    let mut v = serde_json::to_value(map).unwrap_or_default();
+    if let Some(o) = v.as_object_mut() { o.remove("ai"); }
+    v["busy"] = app.mapping.lock().unwrap().contains(owner).into();
+    v
+}
+
+/// What a map is about: its project, and the session when it is a session map.
+fn map_owner(app: &App, owner: &str) -> Result<(crate::store::Project, Option<crate::store::Session>), String> {
+    let state = app.store.snapshot();
+    let session = state.sessions.iter().find(|s| s.id == owner).cloned();
+    let project = session.as_ref().map_or(owner, |s| s.project_id.as_str());
+    let project = state.projects.iter().find(|p| p.id == project).cloned().ok_or("That project no longer exists")?;
+    Ok((project, session))
+}
+
+fn map_scan(app: &App, project: &crate::store::Project, session: Option<&crate::store::Session>) -> Result<(crate::map::Generated, String), String> {
+    let Some(session) = session else { return crate::map::scan_project(project) };
+    let mut whole = crate::map::load(&app.dir, &project.id);
+    if whole.nodes.is_empty() { crate::map::merge(&mut whole, &crate::map::scan_project(project)?.0); }
+    let agents = app.agents.lock().unwrap().clone();
+    Ok(crate::map::scan_session(project, session, &agents, &whole))
+}
+
+/// The map, regenerated first when what it describes has changed (or `force`).
+fn map_get(app: &App, owner: &str, force: bool) -> R {
+    let (project, session) = map_owner(app, owner)?;
+    let (scan, print) = map_scan(app, &project, session.as_ref())?;
+    let _files = app.map_files.lock().unwrap_or_else(|p| p.into_inner());
+    let mut map = crate::map::load(&app.dir, owner);
+    if force || map.fingerprint != print {
+        let next = crate::map::compose(scan, map.ai.as_ref());
+        crate::map::merge(&mut map, &next);
+        map.fingerprint = print.clone();
+        crate::map::save(&app.dir, owner, &map)?;
+    }
+    let mut reply = map_reply(app, owner, &map);
+    // Automatic refresh by Claude: only where switched on, after a real change, at most every ten minutes.
+    reply["aiDue"] = (project.ai_maps && map.ai_fingerprint != print && now() - map.ai_at > 600_000).into();
+    Ok(reply)
+}
+
+/// Blocks while Claude reads the project; the caller is already off the window's thread.
+fn map_ai(app: &App, owner: &str) -> R {
+    let (project, session) = map_owner(app, owner)?;
+    {
+        let mut busy = app.mapping.lock().unwrap();
+        // One run at a time: each costs tokens and reads the whole project.
+        if !busy.is_empty() { return Err("Claude is already updating a map".into()); }
+        busy.insert(owner.into());
+    }
+    let outcome = map_scan(app, &project, session.as_ref()).and_then(|(scan, print)| {
+        let purpose = match &session {
+            None => format!("This is the map of the whole project \"{}\": its architecture, important files, dependencies and active work.", project.name),
+            Some(s) => format!("This is the map of the working session \"{}\" in project \"{}\": what each terminal and agent is responsible for and the parts of the code involved.", s.name.clone().unwrap_or_else(|| "Session".into()), project.name),
+        };
+        Ok((crate::map::ask_claude(&project.dir, &purpose, &scan), print))
+    });
+    let result = {
+        let _files = app.map_files.lock().unwrap_or_else(|p| p.into_inner());
+        let mut map = crate::map::load(&app.dir, owner);
+        outcome.and_then(|(answer, print)| {
+            // Failures are recorded too, so an automatic run is not retried in a loop.
+            map.ai_at = now();
+            map.ai_fingerprint = print;
+            match answer {
+                Ok(layer) => { map.ai = Some(layer); map.ai_error.clear(); map.fingerprint.clear(); }
+                Err(e) => { crate::log::warn("map.ai_failed", json!({"owner": owner, "error": e})); map.ai_error = e; }
+            }
+            crate::map::save(&app.dir, owner, &map)
+        })
+    };
+    app.mapping.lock().unwrap().remove(owner);
+    result?;
+    map_get(app, owner, false)
 }
 
 /// Environment every terminal gets so `termix` works inside it.

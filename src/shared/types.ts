@@ -23,8 +23,35 @@ export type LayoutNode = PaneNode | SplitNode;
 
 export interface StatusPill { key: string; value: string; color?: string }
 
+/** A project groups sessions that work on one folder. */
+export interface Project {
+  id: string;
+  name: string;
+  icon: string;
+  dir: string;
+  starred: boolean;
+  archived: boolean;
+  expanded: boolean;
+  aiMaps: boolean;
+}
+
+/** What the Rust side keeps: every project and session. */
+export interface WorkspaceState {
+  projects: Project[];
+  sessions: Workspace[];
+  activeSession: string;
+  sidebarVisible: boolean;
+}
+
+export interface ClosedTab { surface: Surface; text?: string }
+
+/** A session: one working environment within a project. */
 export interface Workspace {
   id: string;
+  projectId: string;
+  archived?: boolean;
+  view?: string;
+  closed?: ClosedTab[];
   name?: string;
   color?: string;
   pinned?: boolean;
@@ -100,13 +127,6 @@ export const defaultSettings: Settings = {
 
 export interface Shell { id: string; name: string; path: string; args: string[] }
 
-export interface Session {
-  version: 1;
-  workspaces: Workspace[];
-  activeWorkspace: string;
-  sidebarVisible: boolean;
-}
-
 export interface ProcInfo { pid: number; ppid: number; name: string; cmd: string; cpu: number; mem: number }
 /** Whole-machine figures. null where Windows reports nothing. Sizes in bytes, rates in bytes per second. */
 export interface SystemStats {
@@ -120,7 +140,9 @@ export interface GitMeta { branch?: string; dirty?: boolean; pr?: { number: numb
 
 export interface Boot {
   settings: Settings;
-  session?: Session;
+  workspace: WorkspaceState;
+  /** Set when saved data had to be recovered. */
+  notice?: string | null;
   scrollback: Record<string, string>;
   shells: Shell[];
   home: string;
