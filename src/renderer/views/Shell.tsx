@@ -30,6 +30,10 @@ export function show(view: string) {
   state.view = view;
   state.overlay = null;
   emit(false);
+  // The terminals stay mounted under a view, so replay the reveal on them by hand.
+  const stage = view === 'workspace' ? document.querySelector('.stage') : null;
+  stage?.classList.remove('reveal');
+  requestAnimationFrame(() => stage?.classList.add('reveal'));
 }
 
 export function Rail() {
@@ -39,11 +43,11 @@ export function Rail() {
     <nav className="rail">
       {sections.map(([name, icon, items]) => (
         <button key={name} title={name} className={items.some((i) => i[0] === state.view) ? 'on' : ''} onClick={() => show(items[0][0])}>
-          <Icon name={icon} size={22} />{name === 'Agent Inbox' && waiting > 0 && <span className="dot-count">{waiting}</span>}
+          <Icon name={icon} size={19} />{name === 'Agent Inbox' && waiting > 0 && <span className="dot-count">{waiting}</span>}
         </button>
       ))}
       <span className="spacer" />
-      <button title="Command palette" onClick={() => run('palette.commands')}><Icon name="search" size={20} /></button>
+      <button title="Command palette" onClick={() => run('palette.commands')}><Icon name="search" size={19} /></button>
     </nav>
   );
 }

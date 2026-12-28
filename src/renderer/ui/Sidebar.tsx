@@ -163,7 +163,7 @@ export function Sidebar() {
         {state.workspaces.map((w) => <Row key={w.id} w={w} />)}
       </div>
       <div className="sidebar-foot">
-        <button className="tool" title="Settings and shortcuts" onClick={() => run('settings.open')}>?</button>
+        <button className="tool" title="Settings and shortcuts" onClick={() => run('settings.open')}><Icon name="help" size={16} /></button>
       </div>
       <div className="sidebar-resize" onPointerDown={drag} />
     </aside>

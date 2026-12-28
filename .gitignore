@@ -4,3 +4,6 @@ release/
 research/cmux/
 *.log
 test/screenshots/
+dist-ui/
+src-tauri/target/
+src-tauri/gen/

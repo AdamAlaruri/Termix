@@ -94,6 +94,18 @@ partial or untested, [docs/API.md](docs/API.md) and [docs/PLUGINS.md](docs/PLUGI
 Terminal processes now keep running after the window closes. Settings → "Quit and end all sessions" ends them.
 Terminal output is saved to a local searchable history; turn it off in Settings.
 
+## Rust build (Tauri)
+
+The same interface with the backend and `termix` CLI written in Rust, in `src-tauri/`. Needs Rust and the Visual Studio C++ build tools.
+
+```
+npm install
+npm run rust
+src-tauri\target\release\termix-app.exe
+```
+
+It keeps its data in `%APPDATA%\Termix-rs`, so it does not share workspaces or secrets with the Electron build. Differences: the title bar is the native Windows one, keyboard shortcuts do not work while a web page in a browser pane has focus, and clicking inside a page does not move pane focus. No installer has been built or tested yet.
+
 ## Icons
 
-Interface icons: [Codicons](https://github.com/microsoft/vscode-codicons) by Microsoft, CC BY 4.0. File icons: Seti UI, MIT ([assets/seti](assets/seti/LICENSE.txt)).
+Icons: [Lucide](https://lucide.dev), ISC license.

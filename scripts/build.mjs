@@ -20,7 +20,19 @@ await Promise.all([
 fs.copyFileSync('src/renderer/index.html', 'dist/index.html');
 fs.copyFileSync('src/renderer/styles.css', 'dist/styles.css');
 if (fs.existsSync('assets/icon.png')) fs.copyFileSync('assets/icon.png', 'dist/icon.png');
-fs.copyFileSync('node_modules/@vscode/codicons/dist/codicon.css', 'dist/codicon.css');
-fs.copyFileSync('node_modules/@vscode/codicons/dist/codicon.ttf', 'dist/codicon.ttf');
-fs.copyFileSync('assets/seti/seti.woff', 'dist/seti.woff');
 console.log('built dist/');
+
+// The Tauri build serves the same renderer plus a bridge shim.
+if (process.argv.includes('--tauri')) {
+  fs.rmSync('dist-ui', { recursive: true, force: true });
+  fs.mkdirSync('dist-ui');
+  for (const f of ['renderer.js', 'renderer.css', 'styles.css', 'icon.png']) {
+    if (fs.existsSync(`dist/${f}`)) fs.copyFileSync(`dist/${f}`, `dist-ui/${f}`);
+  }
+  await esbuild.build({ entryPoints: ['src/renderer/bridge-tauri.ts'], outfile: 'dist-ui/bridge.js', bundle: true, format: 'iife', logLevel: 'warning' });
+  const html = fs.readFileSync('dist/index.html', 'utf8')
+    .replace("worker-src blob:", "worker-src blob:; connect-src ipc: http://ipc.localhost")
+    .replace('<script src="renderer.js">', '<script src="bridge.js"></script>\n  <script src="renderer.js">');
+  fs.writeFileSync('dist-ui/index.html', html);
+  console.log('built dist-ui/');
+}

@@ -7,6 +7,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "npm run build && electron .",
+    "rust": "node scripts/build.mjs --tauri && cargo build --release --manifest-path src-tauri/Cargo.toml",
     "typecheck": "tsc --noEmit",
     "test": "npm run typecheck && npm run build && node --test test/unit.test.mjs && node test/e2e.mjs",
     "dist": "npm run build && electron-builder --win nsis portable"
@@ -39,6 +40,7 @@
     }
   },
   "dependencies": {
+    "lucide-react": "^1.96.0",
     "node-pty": "^1.1.0"
   },
   "devDependencies": {
@@ -59,7 +61,6 @@
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vscode/codicons": "^0.0.46-24",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-search": "^0.16.0",
     "@xterm/addon-serialize": "^0.14.0",
