@@ -82,9 +82,15 @@ function Row({ w }: { w: Workspace }) {
       data-workspace={w.id}
       draggable
       onDragStart={(e) => e.dataTransfer.setData('text/workspace', w.id)}
-      onDragOver={(e) => { if (e.dataTransfer.types.includes('text/workspace')) { e.preventDefault(); setOver(true); } }}
+      onDragOver={(e) => { if (e.dataTransfer.types.includes('text/workspace') || e.dataTransfer.types.includes('text/surface')) { e.preventDefault(); setOver(true); } }}
       onDragLeave={() => setOver(false)}
-      onDrop={(e) => { setOver(false); store.moveWorkspace(e.dataTransfer.getData('text/workspace'), state.workspaces.indexOf(w)); }}
+      onDrop={(e) => {
+        setOver(false);
+        document.body.classList.remove('tab-drag');
+        const tab = e.dataTransfer.getData('text/surface');
+        if (tab) return store.moveToWorkspace(tab, w.id);
+        store.moveWorkspace(e.dataTransfer.getData('text/workspace'), state.workspaces.indexOf(w));
+      }}
       onClick={() => store.selectWorkspace(w.id)}
       onDoubleClick={() => renameWorkspace(w.id)}
       onContextMenu={(e) => { e.preventDefault(); state.menu = { x: e.clientX, y: e.clientY, items: menuFor(w) }; emit(false); }}

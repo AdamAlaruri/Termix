@@ -1,4 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import * as agentsApi from '../agents';
+import { data } from '../data';
+import { pluginCommands } from '../plugins';
+import { openHost, openProfile } from '../views/Settings';
 import type { Settings } from '../../shared/types';
 import { bridge } from '../bridge';
 import { commands } from '../commands';
@@ -46,9 +50,22 @@ function MenuList({ items, x, y, parentWidth = 0 }: { items: MenuItem[]; x: numb
 
 interface Entry { title: string; hint?: string; run: () => void }
 
-function match(query: string, text: string) {
+/** Fuzzy score: every query letter in order; word starts and runs count extra. 0 means no match. */
+function score(query: string, text: string): number {
   const t = text.toLowerCase();
-  return query.toLowerCase().split(/\s+/).every((word) => t.includes(word));
+  let total = 1;
+  for (const word of query.toLowerCase().split(/\s+/).filter(Boolean)) {
+    const whole = t.indexOf(word);
+    if (whole >= 0) { total += 100 + (whole === 0 || /\W/.test(t[whole - 1]) ? 50 : 0); continue; }
+    let at = -1;
+    for (const ch of word) {
+      const next = t.indexOf(ch, at + 1);
+      if (next < 0) return 0;
+      total += next === at + 1 ? 8 : next === 0 || /\W/.test(t[next - 1]) ? 10 : 1;
+      at = next;
+    }
+  }
+  return total;
 }
 
 function Palette({ mode }: { mode: 'palette' | 'switcher' }) {
@@ -76,11 +93,21 @@ function Palette({ mode }: { mode: 'palette' | 'switcher' }) {
         ...project.map((p) => ({ title: p.name, hint: 'termix.json', run: () => runProject(p.command) })),
         ...commands.filter((c) => !c.hidden).map((c) => ({ title: c.title, hint: keysFor(c.id), run: c.run })),
         ...state.shells.map((s) => ({ title: `New Workspace: ${s.name}`, run: () => store.createWorkspace({ shellId: s.id }) })),
+        ...data.profiles.map((p) => ({ title: `Create Agent: ${p.name}`, run: () => { agentsApi.launch(p.id); } })),
+        ...data.terminalProfiles.map((p) => ({ title: `New Terminal: ${p.name}`, run: () => openProfile(p) })),
+        ...data.hosts.map((h) => ({ title: `Connect SSH: ${h.name}`, run: () => { openHost(h); } })),
+        ...pluginCommands(),
+        { title: 'Open File…', run: () => { state.prompt = { title: 'File path (optionally :line)', value: `${cwd ?? ''}\\`, ok: (v) => {
+          const m = /^(.*?)(?::(\d+))?$/.exec(v.trim())!;
+          state.openFile = { path: m[1], line: m[2] ? Number(m[2]) : undefined };
+          state.view = 'files';
+          emit(false);
+        } }; emit(false); } },
       ] as Entry[])
     : state.workspaces.flatMap((w) => Object.values(w.surfaces).map((s) => ({
         title: `${store.workspaceTitle(w)} — ${store.surfaceTitle(s)}`, hint: store.shortPath(s.cwd), run: () => store.selectSurface(s.id),
       })))
-  ).filter((e) => match(query, `${e.title} ${commandMode ? '' : e.hint ?? ''}`));
+  ).map((e) => ({ e, s: score(query, `${e.title} ${commandMode ? '' : e.hint ?? ''}`) })).filter((x) => x.s).sort((a, b) => b.s - a.s).map((x) => x.e);
   const at = Math.min(index, Math.max(0, entries.length - 1));
   useEffect(() => { list.current?.children[at]?.scrollIntoView({ block: 'nearest' }); }, [at]);
   const choose = (e?: Entry) => { if (!e) return; close(); e.run(); };

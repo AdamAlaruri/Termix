@@ -35,6 +35,15 @@ export const defaultKeys: Record<string, string> = {
   'font.smaller': 'Ctrl+-',
   'font.reset': 'Ctrl+0',
   'settings.open': 'Ctrl+,',
+  'view.workspace': 'Ctrl+Alt+1',
+  'view.canvas': 'Ctrl+Alt+2',
+  'view.dashboard': 'Ctrl+Alt+3',
+  'view.inbox': 'Ctrl+Alt+4',
+  'view.activity': 'Ctrl+Alt+5',
+  'view.history': 'Ctrl+Alt+6',
+  'view.files': 'Ctrl+Alt+7',
+  'view.focus': 'Ctrl+Alt+F',
+  'snapshot.take': 'Ctrl+Alt+S',
 };
 for (let i = 1; i <= 9; i++) {
   defaultKeys[`workspace.${i}`] = `Ctrl+${i}`;
@@ -53,10 +62,11 @@ export function chord(e: Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'shift
 }
 
 export const keysFor = (command: string) => state.settings.keybindings[command] ?? defaultKeys[command] ?? '';
+const bound = () => new Set([...Object.keys(defaultKeys), ...Object.keys(state.settings.keybindings)]);
 
 export function commandFor(e: Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'shiftKey' | 'altKey'>): string | undefined {
   const pressed = chord(e);
-  return Object.keys(defaultKeys).find((id) => keysFor(id) === pressed);
+  return [...bound()].find((id) => keysFor(id) === pressed);
 }
 
 export const isShortcut = (e: KeyboardEvent) => commandFor(e) !== undefined;

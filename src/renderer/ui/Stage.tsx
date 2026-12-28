@@ -74,7 +74,8 @@ function TabBar({ w, pane, focused }: { w: Workspace; pane: PaneNode; focused: b
               data-surface={id}
               title={s.kind === 'browser' ? s.url : s.cwd}
               draggable
-              onDragStart={(e) => e.dataTransfer.setData('text/surface', id)}
+              onDragStart={(e) => { e.dataTransfer.setData('text/surface', id); setTimeout(() => document.body.classList.add('tab-drag'), 0); }}
+              onDragEnd={() => document.body.classList.remove('tab-drag')}
               onDragOver={allow}
               onDrop={(e) => drop(e, i)}
               onClick={() => store.selectSurface(id)}
@@ -117,8 +118,10 @@ function TerminalHost({ id, visible, focused }: { id: string; visible: boolean; 
     return () => terminals.dispose(id);
   }, [id]);
   useEffect(() => terminals.setVisible(id, visible), [id, visible]);
+  // Covered by another view: release the GPU context.
+  useEffect(() => { if (state.view !== 'workspace') terminals.setVisible(id, false); else if (visible) terminals.setVisible(id, true); }, [state.view]);
   useEffect(() => {
-    if (visible && focused && !state.overlay && !state.prompt && state.find !== id) terminals.terminals.get(id)?.term.focus();
+    if (visible && focused && state.view === 'workspace' && !state.overlay && !state.prompt && state.find !== id) terminals.terminals.get(id)?.term.focus();
   });
   return <div className="term" ref={ref} />;
 }
@@ -128,8 +131,10 @@ function toUrl(input: string) {
   if (/^(https?:|about:)/i.test(text)) return text;
   if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(text)) return `http://${text}`;
   if (/^[^\s]+\.[a-z]{2,}(:\d+)?(\/\S*)?$/i.test(text)) return `https://${text}`;
-  return `https://duckduckgo.com/?q=${encodeURIComponent(text)}`;
+  return state.settings.searchUrl.replace('%s', encodeURIComponent(text));
 }
+
+const visited = (): string[] => JSON.parse(localStorage.getItem('browser-history') ?? '[]');
 
 function Browser({ surface, focused }: { surface: Surface; focused: boolean }) {
   const host = useRef<HTMLDivElement>(null);
@@ -137,6 +142,7 @@ function Browser({ surface, focused }: { surface: Surface; focused: boolean }) {
   const input = useRef<HTMLInputElement>(null);
   const [address, setAddress] = useState(surface.url ?? '');
   const [nav, setNav] = useState({ back: false, forward: false });
+  const [loading, setLoading] = useState(false);
 
   useLayoutEffect(() => {
     const web = document.createElement('webview') as Webview;
@@ -149,7 +155,10 @@ function Browser({ surface, focused }: { surface: Surface; focused: boolean }) {
       setAddress(url);
       setNav({ back: web.canGoBack(), forward: web.canGoForward() });
       store.patchSurface(surface.id, { url });
+      localStorage.setItem('browser-history', JSON.stringify([url, ...visited().filter((u) => u !== url)].slice(0, 300)));
     };
+    web.addEventListener('did-start-loading', () => setLoading(true));
+    web.addEventListener('did-stop-loading', () => setLoading(false));
     web.addEventListener('did-navigate', navigated);
     web.addEventListener('did-navigate-in-page', navigated);
     web.addEventListener('page-title-updated', (e) => store.patchSurface(surface.id, { title: (e as Event & { title: string }).title }));
@@ -179,10 +188,13 @@ function Browser({ surface, focused }: { surface: Surface; focused: boolean }) {
       <form className="address" onSubmit={go}>
         <button type="button" className="tool" title="Back" disabled={!nav.back} onClick={() => view.current!.goBack()}><Icon name="back" size={14} /></button>
         <button type="button" className="tool" title="Forward" disabled={!nav.forward} onClick={() => view.current!.goForward()}><Icon name="forward" size={14} /></button>
-        <button type="button" className="tool" title="Reload" onClick={() => view.current!.reload()}><Icon name="reload" size={14} /></button>
-        <input ref={input} value={address} placeholder="Search or enter address" spellCheck={false} onChange={(e) => setAddress(e.target.value)} onFocus={(e) => e.target.select()} autoFocus={focused && !surface.url} />
+        <button type="button" className="tool" title={loading ? 'Stop loading' : 'Reload'} onClick={() => (loading ? view.current!.stop() : view.current!.reload())}><Icon name={loading ? 'close' : 'reload'} size={14} /></button>
+        <datalist id={`history-${surface.id}`}>{visited().slice(0, 100).map((u) => <option key={u} value={u} />)}</datalist>
+        <input list={`history-${surface.id}`} ref={input} value={address} placeholder="Search or enter address" spellCheck={false} onChange={(e) => setAddress(e.target.value)} onFocus={(e) => e.target.select()} autoFocus={focused && !surface.url} />
         <button type="button" className="tool" title="Developer tools" onClick={() => view.current!.openDevTools()}><Icon name="code" size={14} /></button>
+        <button type="button" className="tool" title="Open in default browser" onClick={() => bridge.send('open:external', view.current!.getURL())}>↗</button>
       </form>
+      {loading && <div className="loading" />}
       <div className="web" ref={host} />
     </div>
   );
@@ -270,6 +282,15 @@ export function Stage() {
       panes.push(
         <div key={pane.id} data-pane={pane.id} className="pane" style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}>
           <div onMouseDown={() => store.focusPane(pane.id)}><TabBar w={w} pane={pane} focused={focused} /></div>
+          <div className="dropzones">
+            {(['left', 'right', 'up', 'down'] as const).map((side) => (
+              <div
+                key={side} className={`dropzone ${side}`}
+                onDragOver={(e) => { if (e.dataTransfer.types.includes('text/surface')) e.preventDefault(); }}
+                onDrop={(e) => { e.preventDefault(); document.body.classList.remove('tab-drag'); store.dockSurface(e.dataTransfer.getData('text/surface'), pane.id, side); }}
+              />
+            ))}
+          </div>
           {unread && <div className="ring" />}
           {state.flash[active] > Date.now() - 1000 && <div key={state.flash[active]} className="ring flash" />}
           {state.find === active && <FindBar key={active} id={active} />}

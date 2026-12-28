@@ -1,0 +1,8 @@
+{
+  "name": "session-summary",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "Adds a command and a panel that count open terminals.",
+  "permissions": ["commands", "panels", "terminals.read"],
+  "main": "index.js"
+}

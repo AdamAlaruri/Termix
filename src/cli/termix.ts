@@ -20,6 +20,10 @@ const help = `termix <command> [options]
   set-progress 0..1 [--label L]       clear-progress
   log [--level info|success|warning|error] MESSAGE
   open-browser URL                    browser eval JAVASCRIPT [--surface ID]
+  workspace list|create|switch|close  terminal list|create|split|send|read
+  agent list|status                   agent launch PROFILE [TASK]
+  agent send --to ID TEXT             file open PATH[:LINE]
+  workflow list|runs|cancel RUN       browser open URL
   claude-hook                         (reads a Claude Code hook event on stdin)
   hooks setup                         add Claude Code hooks to ~/.claude/settings.json
 
@@ -80,7 +84,8 @@ function setupHooks() {
   }
   settings.hooks ??= {};
   const command = 'command -v termix >/dev/null 2>&1 && termix claude-hook || true';
-  for (const event of ['SessionStart', 'UserPromptSubmit', 'Notification', 'Stop', 'SessionEnd']) {
+  // PermissionRequest only answers when "inbox approvals" is on in Termix; otherwise it returns at once.
+  for (const event of ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PermissionRequest', 'Notification', 'Stop', 'StopFailure', 'SessionEnd']) {
     const list = (settings.hooks[event] ??= []);
     if (!list.some((m) => m.hooks.some((h) => h.command === command))) list.push({ hooks: [{ type: 'command', command }] });
   }
@@ -98,6 +103,7 @@ async function main() {
   const params: Record<string, unknown> = {
     ...flags,
     words,
+    cwd: flags.cwd ?? (command === 'file' ? process.cwd() : undefined),
     // Commands act on the calling terminal unless told otherwise.
     surface: flags.surface ?? process.env.TERMIX_SURFACE_ID,
     workspace: flags.workspace ?? process.env.TERMIX_WORKSPACE_ID,
@@ -106,7 +112,8 @@ async function main() {
   if (command === 'claude-hook') {
     if (!process.env.TERMIX_SURFACE_ID) return; // not inside Termix
     try { params.event = JSON.parse(await readStdin()); } catch { return; }
-    await request(command, params).catch(() => {}); // never break the agent
+    const out = await request(command, params).catch(() => undefined); // never break the agent
+    if (out && typeof out === 'object') console.log(JSON.stringify(out));
     return;
   }
 

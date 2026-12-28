@@ -84,3 +84,12 @@ A `termix.json` in a folder adds commands to the palette:
 - Not built from CMUX: multiple windows, workspace groups, SSH workspaces, Claude Code Teams panes, full browser automation, find in directory, auto-update, cloud and iOS features.
 
 Design notes are in `research\`.
+
+## 0.2: command center
+
+The rail on the left opens Canvas, Command Center, Agent Inbox, Activity, History, Projects and Settings
+(also in the command palette, Ctrl+Shift+P). See [TERMIX_PROGRESS.md](TERMIX_PROGRESS.md) for what is complete,
+partial or untested, [docs/API.md](docs/API.md) and [docs/PLUGINS.md](docs/PLUGINS.md).
+
+Terminal processes now keep running after the window closes. Settings → "Quit and end all sessions" ends them.
+Terminal output is saved to a local searchable history; turn it off in Settings.

@@ -5,8 +5,12 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { Boot, Session, Settings, SpawnOptions } from '../shared/types';
+import { Db } from './db';
+import { HistoryIndexer } from './history';
 import { MetaWatcher } from './meta';
-import { PtyManager } from './pty';
+import { launchSpec, PtyManager } from './pty';
+import { handlers, profileEnv, publicKv, spawnProfile } from './services';
+import { WorkflowEngine } from './workflow';
 import { detectShells } from './shells';
 import { Store, writeAtomic } from './store';
 
@@ -16,11 +20,14 @@ app.setAppUserModelId('dev.termix.app');
 if (!app.requestSingleInstanceLock()) app.quit();
 else app.whenReady().then(start);
 
-function start() {
+async function start() {
   const dir = app.getPath('userData');
   const store = new Store(dir);
   const shells = detectShells();
-  const token = randomBytes(24).toString('hex');
+  // Stable across restarts: processes kept alive by the session host still hold it.
+  const tokenFile = path.join(dir, 'token');
+  if (!fs.existsSync(tokenFile)) writeAtomic(tokenFile, randomBytes(24).toString('hex'));
+  const token = fs.readFileSync(tokenFile, 'utf8').trim();
   const pipeName = `\\\\.\\pipe\\termix-${createHash('sha1').update(dir).digest('hex').slice(0, 12)}`;
   writeAtomic(path.join(dir, 'cli.json'), JSON.stringify({ pipe: pipeName, token }));
 
@@ -32,19 +39,24 @@ function start() {
     if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
   };
 
+  const db = new Db(dir);
+  const history = new HistoryIndexer(db);
+  history.enabled = store.settings().historyEnabled;
+  db.prune(store.settings().historyDays);
   const pty = new PtyManager(
-    shells,
-    (o: SpawnOptions) => ({
-      PATH: `${binDir};${process.env.PATH ?? process.env.Path ?? ''}`,
-      TERMIX_SURFACE_ID: o.surfaceId,
-      TERMIX_WORKSPACE_ID: o.workspaceId,
-      TERMIX_PIPE: pipeName,
-      TERMIX_TOKEN: token,
-    }),
-    (id, data) => send('pty:data', id, data),
+    (id, data) => { history.output(id, data); send('pty:data', id, data); },
     (id, code) => send('pty:exit', id, code),
   );
+  const unpacked = (f: string) => path.join(__dirname, f).replace('app.asar', 'app.asar.unpacked');
+  const alive = await pty.connect(unpacked('ptyhost.js'), `${pipeName}-host`, tokenFile).catch((e) => { console.error('session host:', e); return [] as string[]; });
   const meta = new MetaWatcher(() => pty.pids(), (m) => send('meta', m));
+  const workflows = new WorkflowEngine(
+    db,
+    (profile) => ({ ...process.env, ...profileEnv(db, profile) }),
+    (run) => send('workflow', run),
+    (e) => { db.addEvent(e); send('activity', e); },
+    () => store.settings().workflowConcurrency,
+  );
 
   const settings = store.settings();
   nativeTheme.themeSource = settings.theme;
@@ -108,9 +120,31 @@ function start() {
     shells,
     home: os.homedir(),
     windowsBuild: Number(os.release().split('.')[2] ?? 0),
+    alive,
+    kv: publicKv(db),
+    version: app.getVersion(),
   }));
-  ipcMain.handle('pty:spawn', (_e, o: SpawnOptions) => {
-    try { return pty.spawn(o); } catch (err) { return { error: String(err) }; }
+  ipcMain.handle('pty:spawn', async (_e, o: SpawnOptions & { agentProfileId?: string }) => {
+    try {
+      const spec = launchSpec(shells, o, spawnProfile(db, o.profileId, o.agentProfileId), {
+        PATH: `${binDir};${process.env.PATH ?? process.env.Path ?? ''}`,
+        TERMIX_SURFACE_ID: o.surfaceId,
+        TERMIX_WORKSPACE_ID: o.workspaceId,
+        TERMIX_PIPE: pipeName,
+        TERMIX_TOKEN: token,
+      });
+      return await pty.spawn(o.surfaceId, spec, o.cols, o.rows, store.settings().persistentSessions);
+    } catch (err) { return { error: String(err) }; }
+  });
+  let killOnQuit = false;
+  const svc = handlers({
+    db, store, history, workflows, dir, window: () => win,
+    pids: () => [...pty.pids().values()],
+    quitAll: () => { killOnQuit = true; win.close(); },
+  });
+  ipcMain.handle('svc', async (_e, method: string, ...args: unknown[]) => {
+    if (!Object.hasOwn(svc, method)) return { error: 'unknown method' };
+    try { return { result: await svc[method](...args) }; } catch (e) { return { error: (e as Error).message }; }
   });
   ipcMain.on('pty:write', (_e, id: string, data: string) => pty.write(id, data));
   ipcMain.on('pty:resize', (_e, id: string, c: number, r: number) => pty.resize(id, c, r));
@@ -119,6 +153,7 @@ function start() {
   ipcMain.on('scrollback:save', (_e, map: Record<string, string>, keep: string[]) => store.saveScrollback(map, keep));
   ipcMain.on('settings:save', (_e, s: Settings) => {
     store.saveSettings(s);
+    history.enabled = s.historyEnabled;
     nativeTheme.themeSource = s.theme;
   });
   ipcMain.handle('settings:open', () => {
@@ -176,7 +211,9 @@ function start() {
         try { req = JSON.parse(line); } catch { socket.write('{"error":"invalid JSON"}\n'); continue; }
         if (req.token !== token) { socket.write('{"error":"bad token"}\n'); continue; }
         const id = randomUUID();
-        const timeout = setTimeout(() => { pending.delete(id); socket.write('{"error":"timeout"}\n'); }, 8000);
+        // A permission request waits for a person, so it gets longer than an ordinary call.
+        const hook = req.method === 'claude-hook' && (req.params as { event?: { hook_event_name?: string } })?.event?.hook_event_name === 'PermissionRequest';
+        const timeout = setTimeout(() => { pending.delete(id); socket.write('{"error":"timeout"}\n'); }, hook ? 600_000 : 8000);
         pending.set(id, (reply) => { clearTimeout(timeout); socket.write(`${JSON.stringify(reply)}\n`); });
         send('api', id, req.method, req.params ?? {});
       }
@@ -204,7 +241,10 @@ function start() {
   });
   app.on('window-all-closed', () => {
     meta.stop();
-    pty.killAll();
+    workflows.stopAll();
+    history.flush();
+    pty.close(killOnQuit || !store.settings().persistentSessions);
+    db.close();
     server.close();
     app.quit();
   });

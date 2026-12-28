@@ -1,9 +1,12 @@
 // Handles requests from the `termix` CLI.
+import * as agentsApi from './agents';
 import { bridge } from './bridge';
+import { data } from './data';
 import * as store from './store';
 import { emit, state } from './store';
 import { terminals } from './terminals';
 import { webviews } from './webviews';
+import { svc } from './svc';
 
 type Params = Record<string, any> & { words: string[] };
 
@@ -12,7 +15,17 @@ const keys: Record<string, string> = {
   up: '\x1b[A', down: '\x1b[B', right: '\x1b[C', left: '\x1b[D', 'ctrl-c': '\x03',
 };
 
-async function handle(method: string, p: Params): Promise<unknown> {
+// "termix workspace list" style spellings.
+const aliases: Record<string, string> = {
+  'workspace list': 'list-workspaces', 'workspace create': 'new-workspace', 'workspace switch': 'select-workspace', 'workspace close': 'close-workspace',
+  'terminal list': 'list-surfaces', 'terminal create': 'new-surface', 'terminal split': 'new-split', 'terminal send': 'send', 'terminal read': 'read-screen',
+  'browser open': 'open-browser', 'notification list': 'list-notifications', 'notification clear': 'clear-notifications',
+};
+
+async function handle(command: string, p: Params): Promise<unknown> {
+  let method = command;
+  const pair = `${command} ${p.words[0] ?? ''}`;
+  if (aliases[pair]) { method = aliases[pair]; p = { ...p, words: p.words.slice(1) }; }
   const surfaceId: string = state.workspaces.some((w) => w.surfaces[p.surface]) ? p.surface : store.focusedSurface().id;
   const w = store.workspace(p.workspace) ?? store.ownerOf(surfaceId)!;
   const text = p.words.join(' ');
@@ -93,30 +106,39 @@ async function handle(method: string, p: Params): Promise<unknown> {
       if (!id) throw new Error('no browser in this workspace');
       return webviews.get(id)!.executeJavaScript(p.words.slice(1).join(' '));
     }
-    case 'claude-hook': return claudeHook(surfaceId, p.surface, p.event ?? {});
+    case 'claude-hook': return surfaceId === p.surface ? agentsApi.claudeHook(surfaceId, p.event ?? {}) : null;
+    case 'agent': {
+      const [sub, ...rest] = p.words;
+      const rows = () => [...agentsApi.agents.values()].map((a) => ({ id: a.id, name: a.name, status: a.status, source: a.source, task: a.task ?? '' }));
+      if (sub === 'list') return rows();
+      if (sub === 'status') return rows().find((r) => r.id === surfaceId) ?? 'no agent in this terminal';
+      if (sub === 'send') { agentsApi.send(p.surface ?? '', p.to, rest.join(' ')); return 'ok'; }
+      if (sub === 'launch') {
+        const profile = data.profiles.find((x) => x.id === rest[0] || x.name === rest[0]);
+        if (!profile) throw new Error(`unknown profile; use one of ${data.profiles.map((x) => x.id).join(', ')}`);
+        return agentsApi.launch(profile.id, { task: rest.slice(1).join(' '), workspaceId: w.id })!.id;
+      }
+      throw new Error('usage: agent list|status|send --to ID TEXT|launch PROFILE [TASK]');
+    }
+    case 'file': {
+      if (p.words[0] !== 'open') throw new Error('usage: file open PATH[:LINE]');
+      const m = /^(.*?)(?::(\d+))?$/.exec(p.words.slice(1).join(' '))!;
+      const path = await svc<string | undefined>('resolveFile', p.cwd ?? w.surfaces[surfaceId]?.cwd, m[1]);
+      if (!path) throw new Error('file not found');
+      state.openFile = { path, line: m[2] ? Number(m[2]) : undefined };
+      state.view = 'files';
+      emit(false);
+      return 'ok';
+    }
+    case 'workflow': {
+      if (p.words[0] === 'list') return data.workflows.map((x) => ({ id: x.id, name: x.name, tasks: x.tasks.length }));
+      if (p.words[0] === 'runs') return data.runs.map((r) => ({ id: r.id, name: r.name, status: r.status }));
+      // Starting a workflow runs commands, so it stays a click in the app.
+      if (p.words[0] === 'cancel') { await svc('workflowCancel', p.words[1]); return 'ok'; }
+      throw new Error('usage: workflow list|runs|cancel RUN');
+    }
     default: throw new Error(`unknown command ${method}`);
   }
-}
-
-function claudeHook(surfaceId: string, from: string, event: Record<string, any>) {
-  if (surfaceId !== from) return null; // that terminal is gone
-  const session = String(event.session_id ?? '');
-  const resume = /^[\w-]+$/.test(session) ? `claude --resume ${session}` : undefined;
-  switch (event.hook_event_name) {
-    case 'SessionStart': state.agentState[surfaceId] = 'Idle'; store.patchSurface(surfaceId, { resume }); break;
-    case 'UserPromptSubmit': state.agentState[surfaceId] = 'Running'; store.patchSurface(surfaceId, { resume }); break;
-    case 'Notification':
-      state.agentState[surfaceId] = 'Needs input';
-      store.notify(surfaceId, String(event.message ?? 'Claude Code needs your attention'));
-      break;
-    case 'Stop':
-      state.agentState[surfaceId] = 'Idle';
-      store.notify(surfaceId, String(event.last_assistant_message ?? 'Claude Code finished its turn').slice(0, 300));
-      break;
-    case 'SessionEnd': delete state.agentState[surfaceId]; store.patchSurface(surfaceId, { resume: undefined }); break;
-  }
-  emit();
-  return null;
 }
 
 export function registerApi() {

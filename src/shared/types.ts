@@ -11,6 +11,10 @@ export interface Surface {
   /** Command that resumes an agent session after restart. */
   resume?: string;
   exitCode?: number;
+  /** Terminal profile this tab was opened from. */
+  profileId?: string;
+  agentProfileId?: string;
+  startCommand?: string;
 }
 
 export interface PaneNode { type: 'pane'; id: string; surfaces: string[]; active: string }
@@ -56,6 +60,16 @@ export interface Settings {
   reorderOnNotification: boolean;
   sidebarWidth: number;
   accentColor: string;
+  persistentSessions: boolean;
+  historyEnabled: boolean;
+  historyDays: number;
+  searchUrl: string;
+  /** Let the inbox answer Claude Code permission requests. */
+  inboxApprovals: boolean;
+  approvalTimeout: number;
+  autoSnapshotMinutes: number;
+  workflowConcurrency: number;
+  externalEditor: string;
   /** command id -> "Ctrl+Shift+D"; empty string unbinds. */
   keybindings: Record<string, string>;
 }
@@ -71,6 +85,15 @@ export const defaultSettings: Settings = {
   reorderOnNotification: false,
   sidebarWidth: 220,
   accentColor: '#3478f6',
+  persistentSessions: true,
+  historyEnabled: true,
+  historyDays: 30,
+  searchUrl: 'https://duckduckgo.com/?q=%s',
+  inboxApprovals: false,
+  approvalTimeout: 60,
+  autoSnapshotMinutes: 15,
+  workflowConcurrency: 3,
+  externalEditor: 'code',
   keybindings: {},
 };
 
@@ -83,7 +106,8 @@ export interface Session {
   sidebarVisible: boolean;
 }
 
-export interface SurfaceMeta { agent?: string; busy: boolean; ports: number[] }
+export interface ProcInfo { pid: number; ppid: number; name: string; cmd: string; cpu: number; mem: number }
+export interface SurfaceMeta { agent?: string; busy: boolean; ports: number[]; cpu: number; mem: number; procs: ProcInfo[] }
 export interface GitMeta { branch?: string; dirty?: boolean; pr?: { number: number; state: string; url: string } }
 
 export interface Boot {
@@ -93,6 +117,10 @@ export interface Boot {
   shells: Shell[];
   home: string;
   windowsBuild: number;
+  /** Surfaces whose process survived from an earlier run of the window. */
+  alive: string[];
+  kv: Record<string, unknown>;
+  version: string;
 }
 
 export interface SpawnOptions {
@@ -102,4 +130,149 @@ export interface SpawnOptions {
   cwd?: string;
   cols: number;
   rows: number;
+  profileId?: string;
+  agentProfileId?: string;
 }
+
+export interface TerminalProfile {
+  id: string;
+  name: string;
+  /** Built-in shell id, or empty when `path` is set. */
+  shellId?: string;
+  path?: string;
+  args?: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  startCommand?: string;
+}
+
+export type AgentCli = 'claude' | 'codex' | 'gemini' | 'aider' | 'opencode' | 'custom';
+
+export interface AgentProfile {
+  id: string;
+  name: string;
+  description: string;
+  cli: AgentCli;
+  command?: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  /** Names of env values held encrypted by the main process. */
+  secrets?: string[];
+  model?: string;
+  instructions?: string;
+  tools?: string;
+  permissions?: string;
+  template?: string;
+}
+
+export type AgentStatus = 'Working' | 'Waiting' | 'Needs Attention' | 'Blocked' | 'Idle' | 'Completed' | 'Failed' | 'Paused' | 'Unknown';
+export type Source = 'reported' | 'measured' | 'inferred';
+
+export interface Agent {
+  id: string;
+  surfaceId: string;
+  parentId?: string;
+  name: string;
+  status: AgentStatus;
+  source: Source;
+  task?: string;
+  error?: string;
+  started: number;
+  lastActivity: number;
+  sessionId?: string;
+  tokens?: { input: number; output: number; cacheRead: number };
+}
+
+export type NoteCategory = 'attention' | 'approval' | 'question' | 'error' | 'completed' | 'info';
+
+export interface InboxItem {
+  id: string;
+  time: number;
+  category: NoteCategory;
+  title: string;
+  body: string;
+  workspaceId?: string;
+  surfaceId?: string;
+  agent?: string;
+  project?: string;
+  read: boolean;
+  dismissed: boolean;
+  /** Set while a permission request waits for an answer. */
+  requestId?: string;
+  answer?: 'allow' | 'deny' | 'expired';
+}
+
+export interface ActivityEvent {
+  id?: number;
+  time: number;
+  type: string;
+  title: string;
+  detail?: string;
+  workspaceId?: string;
+  surfaceId?: string;
+  agent?: string;
+  project?: string;
+}
+
+export interface WorkflowTask {
+  id: string;
+  title: string;
+  kind: 'agent' | 'shell';
+  profileId?: string;
+  /** Prompt for an agent task, command line for a shell task. */
+  input: string;
+  cwd?: string;
+  deps: string[];
+  retries: number;
+  /** Success also requires the output to contain this text. */
+  expect?: string;
+  timeoutMin?: number;
+}
+
+export interface Workflow { id: string; name: string; tasks: WorkflowTask[] }
+
+export type TaskStatus = 'pending' | 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped';
+export interface TaskRun { id: string; status: TaskStatus; attempts: number; started?: number; ended?: number; exitCode?: number; output: string }
+export interface WorkflowRun {
+  id: string;
+  workflowId: string;
+  name: string;
+  started: number;
+  ended?: number;
+  status: 'running' | 'paused' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
+  workflow: Workflow;
+  cwd: string;
+  tasks: Record<string, TaskRun>;
+}
+
+export type NodeKind = 'project' | 'orchestrator' | 'manager' | 'worker' | 'terminal' | 'researcher' | 'testing' | 'git' | 'workflow' | 'custom' | 'group';
+
+export interface CanvasNode {
+  id: string;
+  kind: NodeKind;
+  name: string;
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  description?: string;
+  priority?: 'low' | 'normal' | 'high';
+  status?: string;
+  project?: string;
+  surfaceId?: string;
+  profileId?: string;
+  prompt?: string;
+  command?: string;
+  color?: string;
+  meta?: string;
+  parentId?: string;
+  collapsed?: boolean;
+}
+
+/** `parent` is organisational only. `depends` runs `to` after `from` succeeds. */
+export interface CanvasEdge { id: string; from: string; to: string; kind: 'parent' | 'depends' }
+export interface Diagram { id: string; name: string; nodes: CanvasNode[]; edges: CanvasEdge[]; pan: { x: number; y: number }; zoom: number }
+
+export interface SshHost { id: string; name: string; host: string; user?: string; port?: number; identity?: string; remoteDir?: string }
+
+export interface PluginInfo { name: string; version: string; description?: string; permissions: string[]; dir: string; code: string; error?: string }

@@ -5,6 +5,8 @@ import {
   SurfaceMeta, Workspace,
 } from '../shared/types';
 import { bridge } from './bridge';
+import { addInbox } from './data';
+import type { NoteCategory } from '../shared/types';
 import * as layout from './layout';
 import { uid } from './layout';
 
@@ -37,6 +39,11 @@ export const state = {
   flash: {} as Record<string, number>,
   restored: {} as Record<string, string>,
   ready: false,
+  view: 'workspace',
+  /** Surfaces whose processes were still running when the window opened. */
+  alive: new Set<string>(),
+  openFile: null as null | { path: string; line?: number },
+  version: '',
 };
 
 let version = 0;
@@ -72,6 +79,8 @@ export function init(boot: Boot) {
   state.home = boot.home;
   state.windowsBuild = boot.windowsBuild;
   state.restored = boot.scrollback;
+  state.alive = new Set(boot.alive);
+  state.version = boot.version;
   if (boot.session) {
     state.workspaces = boot.session.workspaces.map((w) => ({ ...w, status: [], progress: undefined, log: undefined }));
     state.activeWorkspace = boot.session.activeWorkspace;
@@ -80,6 +89,13 @@ export function init(boot: Boot) {
     if (!state.workspaces.some((w) => w.id === state.activeWorkspace)) state.activeWorkspace = state.workspaces[0].id;
   } else {
     createWorkspace({});
+  }
+  // Processes that are running but not in the saved layout (for example after a crash) get their own workspace.
+  const orphans = boot.alive.filter((id) => !state.workspaces.some((w) => w.surfaces[id]));
+  if (orphans.length) {
+    const surfaces = Object.fromEntries(orphans.map((id) => [id, { id, kind: 'terminal' as const, title: '' }]));
+    const pane: PaneNode = { type: 'pane', id: uid(), surfaces: orphans, active: orphans[0] };
+    state.workspaces.push({ id: uid(), name: 'Recovered sessions', cwd: state.home, root: pane, focusedPane: pane.id, surfaces, status: [] });
   }
   state.ready = true;
   emit();
@@ -115,11 +131,11 @@ function makeSurface(kind: SurfaceKind, init: Partial<Surface>): Surface {
   return { id: uid(), kind, title: '', ...init };
 }
 
-export function createWorkspace(opts: { name?: string; cwd?: string; shellId?: string; select?: boolean }): Workspace {
+export function createWorkspace(opts: { name?: string; cwd?: string; shellId?: string; select?: boolean; profileId?: string }): Workspace {
   const current = state.workspaces.length ? focusedSurface() : undefined;
   const cwd = opts.cwd ?? current?.cwd ?? state.home;
   const shellId = opts.shellId ?? (state.settings.defaultShell || state.shells[0]?.id);
-  const surface = makeSurface('terminal', { cwd, shellId });
+  const surface = makeSurface('terminal', { cwd, shellId, profileId: opts.profileId });
   const pane: PaneNode = { type: 'pane', id: uid(), surfaces: [surface.id], active: surface.id };
   const w: Workspace = {
     id: uid(), name: opts.name, cwd, shellId, root: pane, focusedPane: pane.id,
@@ -145,6 +161,7 @@ export function closeWorkspace(id: string) {
 
 export function selectWorkspace(id: string) {
   if (!workspace(id)) return;
+  state.view = 'workspace';
   state.activeWorkspace = id;
   state.find = null;
   markSeen();
@@ -175,7 +192,9 @@ export function togglePin(id: string) {
 
 // ---- panes and surfaces ----
 
-export function addSurface(kind: SurfaceKind, opts: { paneId?: string; workspaceId?: string; url?: string; cwd?: string; shellId?: string; index?: number } = {}): Surface {
+export interface SurfaceOptions { paneId?: string; workspaceId?: string; url?: string; cwd?: string; shellId?: string; index?: number; profileId?: string; agentProfileId?: string; startCommand?: string }
+
+export function addSurface(kind: SurfaceKind, opts: SurfaceOptions = {}): Surface {
   const w = (opts.workspaceId && workspace(opts.workspaceId)) || active();
   const pane = layout.panes(w.root).find((p) => p.id === opts.paneId) ?? focusedPane(w);
   const from = w.surfaces[pane.active];
@@ -183,6 +202,9 @@ export function addSurface(kind: SurfaceKind, opts: { paneId?: string; workspace
     cwd: opts.cwd ?? from?.cwd ?? w.cwd,
     shellId: opts.shellId ?? from?.shellId ?? w.shellId,
     url: opts.url,
+    profileId: opts.profileId,
+    agentProfileId: opts.agentProfileId,
+    startCommand: opts.startCommand,
   });
   w.surfaces[surface.id] = surface;
   pane.surfaces.splice(opts.index ?? pane.surfaces.indexOf(pane.active) + 1, 0, surface.id);
@@ -192,11 +214,14 @@ export function addSurface(kind: SurfaceKind, opts: { paneId?: string; workspace
   return surface;
 }
 
-export function splitPane(direction: layout.Direction, kind: SurfaceKind = 'terminal', opts: { paneId?: string; workspaceId?: string; url?: string } = {}): Surface {
+export function splitPane(direction: layout.Direction, kind: SurfaceKind = 'terminal', opts: SurfaceOptions = {}): Surface {
   const w = (opts.workspaceId && workspace(opts.workspaceId)) || active();
   const target = layout.panes(w.root).find((p) => p.id === opts.paneId) ?? focusedPane(w);
   const from = w.surfaces[target.active];
-  const surface = makeSurface(kind, { cwd: from?.cwd ?? w.cwd, shellId: from?.shellId ?? w.shellId, url: opts.url });
+  const surface = makeSurface(kind, {
+    cwd: opts.cwd ?? from?.cwd ?? w.cwd, shellId: opts.shellId ?? from?.shellId ?? w.shellId, url: opts.url,
+    profileId: opts.profileId, agentProfileId: opts.agentProfileId, startCommand: opts.startCommand,
+  });
   w.surfaces[surface.id] = surface;
   const pane: PaneNode = { type: 'pane', id: uid(), surfaces: [surface.id], active: surface.id };
   w.root = layout.split(w.root, target.id, direction, pane);
@@ -245,6 +270,7 @@ export function selectSurface(surfaceId: string) {
   const w = ownerOf(surfaceId);
   const pane = w && paneOf(w, surfaceId);
   if (!w || !pane) return;
+  state.view = 'workspace';
   state.activeWorkspace = w.id;
   pane.active = surfaceId;
   w.focusedPane = pane.id;
@@ -295,6 +321,33 @@ export function focusDirection(direction: layout.Direction) {
   focusPane(next);
 }
 
+/** Moves a tab to another workspace. Its process keeps running. */
+export function moveToWorkspace(surfaceId: string, workspaceId: string) {
+  const from = ownerOf(surfaceId);
+  const to = workspace(workspaceId);
+  const pane = from && paneOf(from, surfaceId);
+  if (!from || !to || !pane || from === to || Object.keys(from.surfaces).length === 1) return;
+  to.surfaces[surfaceId] = from.surfaces[surfaceId];
+  const target = focusedPane(to);
+  target.surfaces.push(surfaceId);
+  detach(from, pane, surfaceId);
+  delete from.surfaces[surfaceId];
+  emit();
+}
+
+/** Drops a tab on the edge of a pane, splitting it. */
+export function dockSurface(surfaceId: string, paneId: string, direction: layout.Direction) {
+  const w = ownerOf(surfaceId);
+  const from = w && paneOf(w, surfaceId);
+  const target = w && layout.panes(w.root).find((p) => p.id === paneId);
+  if (!w || !from || !target || (from === target && from.surfaces.length === 1)) return;
+  const pane: PaneNode = { type: 'pane', id: uid(), surfaces: [surfaceId], active: surfaceId };
+  detach(w, from, surfaceId);
+  w.root = layout.split(w.root, target.id, direction, pane);
+  w.focusedPane = pane.id;
+  emit();
+}
+
 export function patchSurface(surfaceId: string, patch: Partial<Surface>) {
   const s = ownerOf(surfaceId)?.surfaces[surfaceId];
   if (!s) return;
@@ -311,7 +364,7 @@ const isWatched = (surfaceId: string) => {
   return state.windowFocused && !!w && focusedSurface(w)?.id === surfaceId;
 };
 
-export function notify(surfaceId: string, body: string, title?: string) {
+export function notify(surfaceId: string, body: string, title?: string, category: NoteCategory = 'info', inbox = true) {
   const w = ownerOf(surfaceId);
   if (!w) return;
   const heading = title || workspaceTitle(w);
@@ -319,6 +372,7 @@ export function notify(surfaceId: string, body: string, title?: string) {
   state.notifications.unshift({ id: uid(), workspaceId: w.id, surfaceId, title: heading, body, time: Date.now(), read });
   state.notifications.length = Math.min(state.notifications.length, 200);
   state.flash[surfaceId] = Date.now();
+  if (inbox) addInbox({ category, title: heading, body, workspaceId: w.id, surfaceId, read });
   if (!read && state.settings.reorderOnNotification && !w.pinned) {
     moveWorkspace(w.id, state.workspaces.filter((x) => x.pinned).length);
   }

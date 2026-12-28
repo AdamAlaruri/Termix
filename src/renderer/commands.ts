@@ -1,4 +1,5 @@
 import { bridge } from './bridge';
+import * as snapshots from './snapshots';
 import * as layout from './layout';
 import * as store from './store';
 import { active, emit, state } from './store';
@@ -41,6 +42,13 @@ function resize(direction: layout.Direction) {
 
 function overlay(kind: NonNullable<typeof state.overlay>) {
   state.overlay = state.overlay === kind ? null : kind;
+  state.menu = null;
+  emit(false);
+}
+
+function show(view: string) {
+  state.view = view;
+  state.overlay = null;
   state.menu = null;
   emit(false);
 }
@@ -97,10 +105,21 @@ export const commands: Command[] = [
   { id: 'font.smaller', title: 'Decrease Font Size', run: () => font(state.settings.fontSize - 1) },
   { id: 'font.reset', title: 'Reset Font Size', run: () => font(13) },
   { id: 'theme.toggle', title: 'Toggle Light / Dark Theme', run: () => store.updateSettings({ theme: state.settings.theme === 'light' ? 'dark' : 'light' }) },
-  { id: 'settings.open', title: 'Open Settings', run: () => overlay('settings') },
+  { id: 'settings.open', title: 'Open Settings', run: () => show('settings') },
+  ...([
+    ['workspace', 'Terminals'], ['canvas', 'Canvas'], ['workflows', 'Workflows'], ['profiles', 'Agent Profiles'], ['dashboard', 'Dashboard'], ['terminals', 'Terminal Table'],
+    ['resources', 'Resources'], ['network', 'Communication Network'], ['inbox', 'Agent Inbox'], ['focus', 'Focus Mode'], ['activity', 'Activity Timeline'],
+    ['history', 'Search Terminal History'], ['snapshots', 'Snapshots'], ['files', 'Files'], ['git', 'Git'],
+  ] as const).map(([view, title]) => ({ id: `view.${view}`, title: `Show ${title}`, run: () => show(view) })),
+  {
+    id: 'snapshot.take', title: 'Take Workspace Snapshot…',
+    run: () => { state.prompt = { title: 'Snapshot name', value: `Checkpoint ${new Date().toLocaleTimeString()}`, ok: (name) => { snapshots.take(name); } }; emit(false); },
+  },
 ];
 
 export function run(id: string) {
+  // Terminal commands bring the terminal view back first.
+  if (state.view !== 'workspace' && /^(workspace|surface|split|pane|browser|find|terminal)\./.test(id)) show('workspace');
   const n = /^(workspace|surface)\.([1-9])$/.exec(id);
   if (n) {
     const i = Number(n[2]);

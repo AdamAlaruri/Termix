@@ -6,6 +6,7 @@ export interface Webview extends HTMLElement {
   goBack(): void;
   goForward(): void;
   reload(): void;
+  stop(): void;
   openDevTools(): void;
   executeJavaScript(code: string): Promise<unknown>;
 }

@@ -10,6 +10,7 @@ import { bridge } from './bridge';
 import { isShortcut } from './keys';
 import * as store from './store';
 import { state } from './store';
+import { svc } from './svc';
 
 export interface Handle {
   term: Terminal;
@@ -20,6 +21,8 @@ export interface Handle {
   observer: ResizeObserver;
   submittedAt: number;
   dead: boolean;
+  /** True while output recorded before the window reopened is being redrawn. */
+  replaying?: boolean;
 }
 
 export const terminals = new Map<string, Handle>();
@@ -79,6 +82,7 @@ export function create(surfaceId: string, host: HTMLElement) {
 
   term.attachCustomKeyEventHandler((e) => handleKey(surfaceId, e));
   term.onData((data) => {
+    if (handle.replaying) return;
     if (handle.dead) {
       if (data === '\r') start(surfaceId);
       return;
@@ -87,7 +91,8 @@ export function create(surfaceId: string, host: HTMLElement) {
     bridge.send('pty:write', surfaceId, data);
   });
   term.onResize(({ cols, rows }) => bridge.send('pty:resize', surfaceId, cols, rows));
-  term.onBell(() => store.notify(surfaceId, 'Bell'));
+  term.onBell(() => { if (!handle.replaying) store.notify(surfaceId, 'Bell'); });
+  registerFileLinks(surfaceId, term);
   term.onTitleChange((title) => {
     // Shells set their own executable path as the title at start-up; the directory is more useful.
     store.patchSurface(surfaceId, { title: /^([a-z]:\\|administrator: ).*\.exe$/i.test(title) ? '' : title });
@@ -96,7 +101,7 @@ export function create(surfaceId: string, host: HTMLElement) {
 
   const old = state.restored[surfaceId];
   delete state.restored[surfaceId];
-  if (old) {
+  if (old && !state.alive.has(surfaceId)) {
     // ConPTY clears the screen on start, so push the restored text up into scrollback.
     term.write(`${old}\x1b[0m\r\n\x1b[2m-- previous session --\x1b[0m${'\r\n'.repeat(term.rows)}\x1b[H`, () => start(surfaceId, true));
   } else {
@@ -111,8 +116,9 @@ async function start(surfaceId: string, restoring = false) {
   const surface = owner.surfaces[surfaceId];
   handle.dead = false;
   store.patchSurface(surfaceId, { exitCode: undefined });
-  const result = await bridge.invoke<{ error?: string; cwd: string; shellId: string }>('pty:spawn', {
+  const result = await bridge.invoke<{ error?: string; cwd: string; shellId: string; attached?: boolean; replay?: string }>('pty:spawn', {
     surfaceId, workspaceId: owner.id, shellId: surface.shellId, cwd: surface.cwd, cols: handle.term.cols, rows: handle.term.rows,
+    profileId: surface.profileId, agentProfileId: surface.agentProfileId,
   });
   if (!terminals.has(surfaceId)) return void bridge.send('pty:kill', surfaceId); // closed while starting
   if (result.error) {
@@ -121,20 +127,40 @@ async function start(surfaceId: string, restoring = false) {
     return;
   }
   surface.shellId = result.shellId;
-  surface.cwd = result.cwd;
-  if (restoring && surface.resume && state.settings.resumeAgents) {
-    const command = surface.resume;
-    setTimeout(() => bridge.send('pty:write', surfaceId, `${command}\r`), 1200);
+  svc('historyDescribe', surfaceId, { workspaceId: owner.id, project: surface.cwd ?? result.cwd, title: store.surfaceTitle(surface) });
+  if (result.attached) {
+    handle.replaying = true;
+    handle.term.write(result.replay ?? '', () => {
+      handle.replaying = false;
+      // A size change makes ConPTY repaint the current screen.
+      const { cols, rows } = handle.term;
+      bridge.send('pty:resize', surfaceId, cols, rows + 1);
+      setTimeout(() => bridge.send('pty:resize', surfaceId, cols, rows), 60);
+    });
+  } else {
+    surface.cwd = result.cwd;
+    const command = restoring && surface.resume && state.settings.resumeAgents ? surface.resume : surface.startCommand;
+    delete surface.startCommand;
+    if (command) setTimeout(() => bridge.send('pty:write', surfaceId, `${command}\r`), 1200);
   }
   store.emit();
 }
 
 function registerOsc(surfaceId: string, handle: Handle) {
   const { term } = handle;
-  const cwd = (path: string) => store.patchSurface(surfaceId, { cwd: path });
+  const cwd = (path: string) => {
+    store.patchSurface(surfaceId, { cwd: path });
+    svc('historyDescribe', surfaceId, { workspaceId: store.ownerOf(surfaceId)?.id, project: path, title: path });
+  };
+  term.parser.registerOscHandler(633, (data) => {
+    if (data.startsWith('E;') && !handle.replaying) {
+      try { svc('historyCommand', surfaceId, new TextDecoder().decode(Uint8Array.from(atob(data.slice(2)), (c) => c.charCodeAt(0)))); } catch { /* not base64 */ }
+    }
+    return true;
+  });
   term.parser.registerOscHandler(9, (data) => {
     if (data.startsWith('9;')) cwd(data.slice(2).replace(/^"|"$/g, ''));
-    else if (!/^\d+(;|$)/.test(data)) store.notify(surfaceId, data);
+    else if (!/^\d+(;|$)/.test(data) && !handle.replaying) store.notify(surfaceId, data);
     return true;
   });
   term.parser.registerOscHandler(7, (data) => {
@@ -146,12 +172,12 @@ function registerOsc(surfaceId: string, handle: Handle) {
   });
   term.parser.registerOscHandler(99, (data) => {
     const i = data.indexOf(';');
-    if (i >= 0 && data.slice(i + 1)) store.notify(surfaceId, data.slice(i + 1));
+    if (i >= 0 && data.slice(i + 1) && !handle.replaying) store.notify(surfaceId, data.slice(i + 1));
     return true;
   });
   term.parser.registerOscHandler(777, (data) => {
     const [kind, title, ...body] = data.split(';');
-    if (kind === 'notify') store.notify(surfaceId, body.join(';') || title, body.length ? title : undefined);
+    if (kind === 'notify' && !handle.replaying) store.notify(surfaceId, body.join(';') || title, body.length ? title : undefined);
     return true;
   });
   term.parser.registerOscHandler(133, (data) => {
@@ -159,9 +185,31 @@ function registerOsc(surfaceId: string, handle: Handle) {
       const seconds = Math.round((Date.now() - handle.submittedAt) / 1000);
       handle.submittedAt = 0;
       const code = Number(data.split(';')[1] ?? 0);
-      if (seconds >= 10) store.notify(surfaceId, `Command ${code ? `failed (exit ${code})` : 'finished'} after ${seconds}s`);
+      if (seconds >= 10) store.notify(surfaceId, `Command ${code ? `failed (exit ${code})` : 'finished'} after ${seconds}s`, undefined, code ? 'error' : 'completed');
     }
     return true;
+  });
+}
+
+/** Ctrl+click on "src/app.ts:42" opens the file at that line. */
+function registerFileLinks(surfaceId: string, term: Terminal) {
+  const pattern = /((?:[A-Za-z]:[\\/])?[\w.\-\\/@]*[\w-]\.[A-Za-z]\w{0,7}):(\d+)/g;
+  term.registerLinkProvider({
+    provideLinks(y, done) {
+      const text = term.buffer.active.getLine(y - 1)?.translateToString(true) ?? '';
+      done([...text.matchAll(pattern)].map((m) => ({
+        text: m[0],
+        range: { start: { x: m.index + 1, y }, end: { x: m.index + m[0].length, y } },
+        activate: async (e: MouseEvent) => {
+          if (!e.ctrlKey) return;
+          const path = await svc<string | undefined>('resolveFile', store.ownerOf(surfaceId)?.surfaces[surfaceId]?.cwd, m[1]);
+          if (!path) return;
+          state.openFile = { path, line: Number(m[2]) };
+          state.view = 'files';
+          store.emit(false);
+        },
+      })));
+    },
   });
 }
 
@@ -227,7 +275,7 @@ export function exited(id: string, code: number) {
   h.dead = true;
   h.term.write(`\r\n\x1b[2m[process exited with code ${code} - press Enter to restart]\x1b[0m\r\n`);
   store.patchSurface(id, { exitCode: code });
-  store.notify(id, `Process exited with code ${code}`);
+  store.notify(id, `Process exited with code ${code}`, undefined, 'error');
 }
 
 export function dispose(id: string) {
