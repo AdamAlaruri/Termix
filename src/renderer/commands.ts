@@ -31,10 +31,12 @@ export function closeWorkspaces(ids: string[]) {
   emit(false);
 }
 
-export async function openProject() {
-  const dir = await bridge.invoke<string | undefined>('dialog:folder');
-  if (!dir) return;
-  if (await store.change({ op: 'projectCreate', dir, shellId: state.settings.defaultShell || state.shells[0]?.id })) show('workspace');
+/** Opens the folder dialog, to create a folder or to customize one. */
+export function folderDialog(id?: string) {
+  state.folder = { id };
+  state.overlay = null;
+  state.menu = null;
+  emit(false);
 }
 
 export function closeSurfaces(ids: string[]) {
@@ -70,8 +72,8 @@ const font = (size: number) => store.updateSettings({ fontSize: Math.min(32, Mat
 
 export const commands: Command[] = [
   { id: 'workspace.new', title: 'New Session', run: () => store.createWorkspace({}) },
-  { id: 'project.new', title: 'Open Folder as Project…', run: () => openProject() },
-  { id: 'project.settings', title: 'Project Settings', run: () => show('project') },
+  { id: 'project.new', title: 'New Project…', run: () => folderDialog() },
+  { id: 'project.edit', title: 'Customize Project…', run: () => folderDialog(store.activeProject().id) },
   { id: 'surface.reopen', title: 'Reopen Closed Tab', run: () => store.reopenClosed() },
   {
     id: 'workspace.newFolder', title: 'New Session in Folder…',
@@ -125,8 +127,8 @@ export const commands: Command[] = [
   { id: 'theme.toggle', title: 'Toggle Light / Dark Theme', run: () => store.updateSettings({ theme: state.settings.theme === 'light' ? 'dark' : 'light' }) },
   { id: 'settings.open', title: 'Open Settings', run: () => show('settings') },
   ...([
-    ['workspace', 'Terminals'], ['map', 'Workflow Map'], ['canvas', 'Workflow Runner'], ['profiles', 'Agent Profiles'], ['dashboard', 'Dashboard'], ['terminals', 'Terminal Table'],
-    ['resources', 'Resources'], ['network', 'Communication Network'], ['inbox', 'Agent Inbox'], ['focus', 'Focus Mode'], ['activity', 'Activity Timeline'],
+    ['workspace', 'Terminals'], ['map', 'Project Workflow'], ['profiles', 'Agent Profiles'], ['dashboard', 'Dashboard'], ['terminals', 'Terminal Table'],
+    ['resources', 'Resources'], ['network', 'Communication Network'], ['activity', 'Activity Timeline'],
     ['history', 'Search Terminal History'], ['snapshots', 'Snapshots'], ['files', 'Files'], ['git', 'Git'],
   ] as const).map(([view, title]) => ({ id: `view.${view}`, title: `Show ${title}`, run: () => show(view) })),
   {
@@ -136,6 +138,8 @@ export const commands: Command[] = [
 ];
 
 export function run(id: string) {
+  // Without a project folder there is no session or terminal to act on.
+  if (!store.hasFolders() && !/^(project\.new|settings\.open|theme\.toggle|font\.)/.test(id)) return;
   // Terminal commands bring the terminal view back first.
   if (state.view !== 'workspace' && !['workspace.next', 'workspace.prev'].includes(id) && /^(workspace|surface|split|pane|browser|find|terminal)\./.test(id)) show('workspace');
   const n = /^(workspace|surface)\.([1-9])$/.exec(id);

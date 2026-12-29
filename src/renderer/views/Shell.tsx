@@ -1,23 +1,24 @@
 // Navigation rail and the view shown over the terminal area.
 import { useStore, emit, state } from '../store';
-import { data } from '../data';
 import { sections } from '../sections';
 import { run } from '../commands';
-import { Canvas } from './Canvas';
-import { Dashboard, Focus, Network, Terminals } from './Command';
+import { Dashboard, Network, Terminals } from './Command';
 import { Resources } from './Resources';
 import { Files } from './Files';
 import { Git } from './Git';
-import { Activity, History, Inbox, Snapshots } from './Records';
+import { Activity } from './Feeds';
+import { History, Snapshots } from './Records';
 import { Profiles } from './Profiles';
 import { SettingsView } from './Settings';
-import { MapView } from './MapView';
-import { ProjectSettings } from './ProjectSettings';
+import { Orchestration } from './Orchestration';
+import { Codebase } from './Codebase';
+import { Workflow } from './Workflow';
 import { Icon } from '../ui/icons';
+import { dock } from '../team';
 
 export const views: Record<string, () => React.ReactNode> = {
-  map: MapView, project: ProjectSettings, canvas: Canvas, dashboard: Dashboard, terminals: Terminals, resources: Resources, network: Network,
-  inbox: Inbox, focus: Focus, activity: Activity, history: History, snapshots: Snapshots, files: Files, git: Git, profiles: Profiles, settings: SettingsView,
+  codebase: Codebase, builder: Orchestration, map: Workflow, dashboard: Dashboard, terminals: Terminals, resources: Resources, network: Network,
+  activity: Activity, history: History, snapshots: Snapshots, files: Files, git: Git, profiles: Profiles, settings: SettingsView,
 };
 
 export function show(view: string) {
@@ -28,12 +29,11 @@ export function show(view: string) {
 
 export function Rail() {
   useStore();
-  const waiting = data.inbox.filter((i) => !i.read && !i.dismissed && (i.category === 'approval' || i.category === 'question' || i.category === 'error')).length;
   return (
     <nav className="rail">
       {sections.map(([name, icon, items]) => (
-        <button key={name} title={name} className={items.some((i) => i[0] === state.view) ? 'on' : ''} onClick={() => show(items[0][0])}>
-          <Icon name={icon} size={19} />{name === 'Agent Inbox' && waiting > 0 && <span className="dot-count">{waiting}</span>}
+        <button key={name} title={name} className={items.some((i) => i[0] === state.view) ? 'on' : ''} onClick={() => { dock.on = false; show(items[0][0]); }}>
+          <Icon name={icon} size={19} />
         </button>
       ))}
       <span className="spacer" />

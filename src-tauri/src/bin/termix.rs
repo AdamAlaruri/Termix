@@ -23,8 +23,19 @@ const HELP: &str = "termix <command> [options]
   agent list|status                   agent launch PROFILE [TASK]
   agent send --to ID TEXT             file open PATH[:LINE]
   workflow list|runs|cancel RUN       browser open URL
-  map show [--session ID]             print a workflow map (project map without --session)
-  map import [--session ID]           hand a map to Termix: JSON {nodes,edges} on stdin
+  map show                            print the project workflow map
+  map import                          hand a map to Termix: JSON {nodes,edges} on stdin
+  flow                                the project's live agent map
+  flow plan                           publish or reorganize it: JSON {goal,agents:[{id,name,role,task,parent,deps}]} on stdin
+  flow set ID planned|working|blocked|done|failed [NOTE]
+  flow claim ID | remove ID | clear   take a planned agent for this terminal, drop one, start over
+  brief                               shared project context for this terminal
+  peers                               other terminals in this project and what they do
+  memory [list] | search WORDS        memory add [--scope project|session|terminal]
+                                      [--kind decision|discovery|architecture|convention|objective|blocker|note] TEXT
+  msg send --to ID|all|session:NAME [--type info|discovery|done|blocker|request|task] TEXT
+  msg [inbox]                         msg done ID [RESULT]
+  code [PATH]                         what a file declares, imports and who uses it
   claude-hook                         (reads a Claude Code hook event on stdin)
   hooks setup                         add Claude Code hooks to ~/.claude/settings.json
 
@@ -88,7 +99,7 @@ fn run() -> Result<(), String> {
     for (k, name) in [("surface", "TERMIX_SURFACE_ID"), ("workspace", "TERMIX_WORKSPACE_ID")] {
         if let (false, Ok(v)) = (params.contains_key(k), var(name)) { params.insert(k.into(), v.into()); }
     }
-    if command == "map" && params["words"][0] == "import" {
+    if (command == "map" && params["words"][0] == "import") || (command == "flow" && params["words"][0] == "plan") {
         let mut input = String::new();
         std::io::stdin().read_to_string(&mut input).map_err(|e| e.to_string())?;
         params.insert("data".into(), input.into());

@@ -4,6 +4,7 @@ import * as store from '../store';
 import { state, useStore } from '../store';
 import { svc } from '../svc';
 import { ask, Btn, confirm, report, View } from './common';
+import { Select } from './controls';
 
 interface Status {
   root: string;
@@ -46,11 +47,9 @@ export function Git() {
 
   return (
     <View title="Git" flush actions={<>
-      <select value={dir} onChange={(e) => setDir(e.target.value)}>{dirs.map((d) => <option key={d} value={d}>{store.shortPath(d)}</option>)}</select>
+      <Select label="Repository" value={dir} change={setDir} options={dirs.map((d): [string, string] => [d, store.shortPath(d)])} />
       {status && <>
-        <select value="" onChange={(e) => e.target.value && confirm('Switch branch?', `Switch to ${e.target.value}. Terminals and agents in this folder will see the other branch.`, () => run('switch', e.target.value))}>
-          <option value="">Switch branch…</option>{status.branches.map((b) => <option key={b}>{b}</option>)}
-        </select>
+        <Select label="Switch branch" placeholder="Switch branch…" value="" change={(branch) => branch && confirm('Switch branch?', `Switch to ${branch}. Terminals and agents in this folder will see the other branch.`, () => run('switch', branch))} options={status.branches.map((b): [string, string] => [b, b])} />
         <Btn onClick={() => ask('New branch name', '', (b) => b && run('newBranch', b))}>New branch</Btn>
         <Btn disabled={!!busy} onClick={() => run('fetch')}>Fetch</Btn>
         <Btn disabled={!!busy} onClick={() => run('pull')}>Pull</Btn>

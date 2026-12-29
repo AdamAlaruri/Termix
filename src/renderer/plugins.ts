@@ -2,7 +2,7 @@
 // Everything they do is a message checked against the permissions in their manifest.
 import type { PluginInfo } from '../shared/types';
 import { bridge } from './bridge';
-import { addInbox, data } from './data';
+import { data } from './data';
 import * as store from './store';
 import { emit, state } from './store';
 import { svc } from './svc';
@@ -39,7 +39,7 @@ function handle(p: Running, method: string, args: any[]): unknown {
   switch (method) {
     case 'commands.register': p.commands.push({ id: String(args[0]), title: String(args[1]) }); return emit(false);
     case 'panels.set': p.panels[String(args[0])] = String(args[1]).slice(0, 5000); return emit(false);
-    case 'notify': addInbox({ category: 'info', title: `${p.info.name}: ${args[0]}`, body: String(args[1] ?? '') }); return;
+    case 'notify': store.announce(`${p.info.name}: ${args[0]}`, String(args[1] ?? '')); return;
     case 'terminals.list': return state.workspaces.flatMap((w) => Object.values(w.surfaces).filter((s) => s.kind === 'terminal').map((s) => ({ id: s.id, title: store.surfaceTitle(s), cwd: s.cwd })));
     case 'terminals.read': {
       const term = terminals.get(args[0])?.term;
@@ -59,7 +59,7 @@ function start(info: PluginInfo) {
     const { id, method, args } = e.data;
     try { worker.postMessage({ id, result: await handle(p, method, args) }); } catch (err) { worker.postMessage({ id, error: (err as Error).message }); }
   };
-  worker.onerror = (e) => addInbox({ category: 'error', title: `Plugin ${info.name} failed`, body: e.message });
+  worker.onerror = (e) => store.announce(`Plugin ${info.name} failed`, e.message);
 }
 
 export async function reload() {

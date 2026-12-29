@@ -23,6 +23,13 @@ fn s<'a>(v: &'a Value) -> &'a str { v.as_str().unwrap_or_default() }
 fn tail(text: &str, n: usize) -> String { text.chars().skip(text.chars().count().saturating_sub(n)).collect() }
 fn taskkill(pid: u32) { let _ = Command::new("taskkill").args(["/pid", &pid.to_string(), "/t", "/f"]).creation_flags(NO_WINDOW).output(); }
 
+/// `when` runs a task only if an earlier task's output does, or does not, contain a text.
+fn condition_met(run: &Value, when: &Value) -> bool {
+    if when.is_null() { return true; }
+    let found = s(&run["tasks"][s(&when["task"])]["output"]).to_lowercase().contains(&s(&when["contains"]).to_lowercase());
+    found != (when["not"] == true)
+}
+
 /// The non-interactive command for one task. Prompts go through stdin or a file, never the command line.
 fn headless(task: &Value, profile: &Value, prompt: &str) -> Result<(Command, String, Option<std::path::PathBuf>), String> {
     if s(&task["kind"]) == "shell" {
@@ -179,8 +186,18 @@ impl Engine {
                 let mut changed = false;
                 for t in &tasks {
                     let id = s(&t["id"]);
-                    let blocked = t["deps"].as_array().into_iter().flatten().any(|d| ["failed", "cancelled", "skipped"].contains(&status(run, d).as_str()));
-                    if run["tasks"][id]["status"] == "pending" && blocked { run["tasks"][id]["status"] = "skipped".into(); changed = true; }
+                    if run["tasks"][id]["status"] != "pending" { continue; }
+                    let deps: Vec<&Value> = t["deps"].as_array().into_iter().flatten().collect();
+                    let blocked = deps.iter().any(|d| ["failed", "cancelled"].contains(&status(run, d).as_str()) || (status(run, d) == "skipped" && run["tasks"][s(d)]["unmet"] != true));
+                    // A branch not taken is not a failure: a join still runs if any branch did.
+                    let untaken = !deps.is_empty() && deps.iter().all(|d| run["tasks"][s(d)]["unmet"] == true);
+                    let settled = deps.iter().all(|d| ["", "succeeded", "skipped"].contains(&status(run, d).as_str()));
+                    let unmet = untaken || (settled && !condition_met(run, &t["when"]));
+                    if blocked || unmet {
+                        run["tasks"][id]["status"] = "skipped".into();
+                        if unmet && !blocked { run["tasks"][id]["unmet"] = true.into(); }
+                        changed = true;
+                    }
                 }
                 if !changed { break; }
             }
@@ -188,7 +205,7 @@ impl Engine {
             for t in &tasks {
                 if active >= (self.concurrency)() { break; }
                 let id = s(&t["id"]);
-                let ready = t["deps"].as_array().into_iter().flatten().all(|d| ["", "succeeded"].contains(&status(run, d).as_str()));
+                let ready = t["deps"].as_array().into_iter().flatten().all(|d| ["", "succeeded"].contains(&status(run, d).as_str()) || run["tasks"][s(d)]["unmet"] == true);
                 if run["tasks"][id]["status"] != "pending" || !ready { continue; }
                 let state = &mut run["tasks"][id];
                 state["status"] = "running".into();
@@ -200,7 +217,8 @@ impl Engine {
             }
             let all: Vec<String> = run["tasks"].as_object().into_iter().flatten().map(|x| s(&x.1["status"]).to_string()).collect();
             if all.iter().any(|x| x == "running" || x == "pending") { return None; }
-            run["status"] = if all.iter().all(|x| x == "succeeded") { "succeeded" } else { "failed" }.into();
+            let ok = run["tasks"].as_object().into_iter().flatten().all(|x| x.1["status"] == "succeeded" || x.1["unmet"] == true);
+            run["status"] = if ok { "succeeded" } else { "failed" }.into();
             run["ended"] = now().into();
             Some(run.clone())
         }).flatten();
@@ -230,6 +248,13 @@ impl Engine {
         self.log(&run, "task.started", format!("Task started: {}", s(&task["title"])), Value::Null);
 
         let (me, run_id, tid) = (self.clone(), id.to_string(), s(&task["id"]).to_string());
+        // A headless agent reads the same project memory as the terminals do.
+        let project = s(&run["workflow"]["projectId"]);
+        let prompt = if project.is_empty() || s(&task["kind"]) == "shell" { prompt } else {
+            let known: Vec<String> = crate::memory::list(&self.db.lock().unwrap(), project, "").iter().filter(|r| r["scope"] == "project").take(20)
+                .map(|r| format!("- ({}) {}", s(&r["kind"]), tail(s(&r["text"]), 300))).collect();
+            if known.is_empty() { prompt } else { format!("Project memory, for information:\n{}\n\n{prompt}", known.join("\n")) }
+        };
         let spawned = headless(&task, &profile, &prompt).and_then(|(mut cmd, stdin, cleanup)| {
             let cwd = [&task["cwd"], &profile["cwd"], &run["cwd"]].into_iter().map(s).find(|c| !c.is_empty()).unwrap_or(".");
             cmd.current_dir(cwd).envs(services::profile_env(&secrets, &profile)).creation_flags(NO_WINDOW)
@@ -290,6 +315,15 @@ impl Engine {
             let title = if ok { format!("Task completed: {}", s(&def["title"])) } else { format!("Task failed (exit {code}): {}", s(&def["title"])) };
             Some((run.clone(), ok, title, detail))
         }).flatten();
+        if let Some((run, ok, title, detail)) = &logged {
+            let project = s(&run["workflow"]["projectId"]);
+            if *ok && !project.is_empty() {
+                let at = crate::memory::Place { project: project.into(), ..Default::default() };
+                let report: String = detail.chars().take(300).collect();
+                let _ = crate::memory::add(&self.db.lock().unwrap(), &at, "project", "note", &format!("{title}. {}", report.trim()), "workflow");
+                (self.emit)("memory", vec![project.into()]);
+            }
+        }
         if let Some((run, ok, title, detail)) = logged { self.log(&run, if ok { "task.completed" } else { "task.failed" }, title, detail.into()); }
         self.schedule(id);
     }

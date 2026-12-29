@@ -1,8 +1,8 @@
 // Agent registry. Status comes from three kinds of evidence, and each entry says which:
 // reported (the agent's own hooks), measured (its process), inferred (deduced from those).
-import type { Agent, AgentProfile, AgentStatus, InboxItem, SurfaceMeta } from '../shared/types';
+import type { Agent, AgentProfile, AgentStatus, SurfaceMeta, NoteCategory } from '../shared/types';
 import { bridge } from './bridge';
-import { addInbox, data, record, save, updateInbox } from './data';
+import { data, record, save } from './data';
 import { uid } from './layout';
 import * as store from './store';
 import { emit, state } from './store';
@@ -10,7 +10,6 @@ import { svc } from './svc';
 
 export const agents = new Map<string, Agent>();
 export const spawned = new Map<string, string>(); // surface -> profile it was launched from
-const approvals = new Map<string, (decision: 'allow' | 'deny' | 'expired') => void>();
 
 const where = (surfaceId: string) => {
   const w = store.ownerOf(surfaceId);
@@ -54,10 +53,25 @@ export function syncProcesses(meta: Record<string, SurfaceMeta>) {
 
 export function statusOf(surfaceId: string): Agent | undefined { return agents.get(surfaceId); }
 
-export function answer(item: InboxItem, decision: 'allow' | 'deny') {
-  const done = item.requestId && approvals.get(item.requestId);
-  if (!done) return updateInbox(item, { answer: 'expired' });
-  done(decision);
+const TESTS = /\b(test|jest|vitest|pytest|cargo (test|check|clippy)|tsc|lint|go test)\b/i;
+const short = (path: unknown) => String(path ?? '').split(/[\\/]/).slice(-2).join('/') || 'a file';
+
+/** One plain sentence for the tool an agent is about to use. */
+export function toolActivity(tool: string, input: Record<string, unknown>): string {
+  const command = String(input.command ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  switch (tool) {
+    case 'Edit': case 'MultiEdit': case 'NotebookEdit': return `Editing ${short(input.file_path ?? input.notebook_path)}`;
+    case 'Write': return `Writing ${short(input.file_path)}`;
+    case 'Read': return `Reading ${short(input.file_path)}`;
+    case 'Grep': case 'Glob': return `Analyzing the codebase for ${String(input.pattern ?? '').slice(0, 60)}`;
+    case 'Bash': case 'PowerShell':
+      if (/\btermix\s+msg\b/.test(command)) return 'Communicating with another agent';
+      return TESTS.test(command) ? `Running tests: ${command}` : `Running ${command}`;
+    case 'Task': case 'Agent': return `Delegating: ${String(input.description ?? input.subagent_type ?? 'a subtask')}`;
+    case 'WebFetch': case 'WebSearch': return 'Looking something up on the web';
+    case 'TodoWrite': return 'Planning its next steps';
+    default: return `Using ${tool}`;
+  }
 }
 
 export async function claudeHook(surfaceId: string, event: Record<string, any>): Promise<unknown> {
@@ -66,7 +80,7 @@ export async function claudeHook(surfaceId: string, event: Record<string, any>):
   const resume = /^[\w-]+$/.test(session) ? `claude --resume ${session}` : undefined;
   const a = ensure(surfaceId, 'Claude Code');
   a.sessionId = session;
-  const note = (category: InboxItem['category'], body: string, title = a.name) => {
+  const note = (category: NoteCategory, body: string, title = a.name) => {
     store.notify(surfaceId, body, title, category);
   };
   const refreshTokens = async () => {
@@ -76,11 +90,12 @@ export async function claudeHook(surfaceId: string, event: Record<string, any>):
   };
 
   switch (kind) {
-    case 'SessionStart': set(a, 'Idle', 'reported'); store.patchSurface(surfaceId, { resume }); break;
+    case 'SessionStart': set(a, 'Idle', 'reported'); a.activity = 'Ready'; store.patchSurface(surfaceId, { resume }); break;
     case 'UserPromptSubmit':
       set(a, 'Working', 'reported');
       a.task = String(event.prompt ?? '').slice(0, 300) || a.task;
       a.error = undefined;
+      a.activity = 'Reading the request';
       store.patchSurface(surfaceId, { resume });
       record({ type: 'task.assigned', title: `Task for ${a.name}`, detail: a.task, agent: a.name, ...where(surfaceId) });
       break;
@@ -105,39 +120,35 @@ export async function claudeHook(surfaceId: string, event: Record<string, any>):
         }
       }
       set(a, 'Working', 'reported');
+      if (kind === 'PreToolUse') a.activity = toolActivity(String(event.tool_name), input);
+      if (kind === 'PostToolUse' && /^(Edit|MultiEdit|Write|NotebookEdit)$/.test(String(event.tool_name))) {
+        const file = String(input.file_path ?? input.notebook_path ?? '');
+        record({ type: 'file.edited', title: `${event.tool_name === 'Write' ? 'Wrote' : 'Edited'} ${short(file)}`, detail: file, agent: a.name, ...where(surfaceId) });
+      }
       if (event.tool_name === 'Bash' && kind === 'PostToolUse') record({ type: 'command', title: String(input.command ?? '').slice(0, 200), agent: a.name, ...where(surfaceId) });
       break;
     }
     case 'PermissionRequest': {
       set(a, 'Needs Attention', 'reported');
+      a.activity = `Waiting for your permission to use ${event.tool_name}`;
       const detail = `${event.tool_name}: ${JSON.stringify(event.tool_input ?? {}).slice(0, 600)}`;
       record({ type: 'agent.input', title: `${a.name} asks for permission`, detail, agent: a.name, ...where(surfaceId) });
-      if (!state.settings.inboxApprovals) { note('approval', `Permission needed: ${detail}`); break; }
-      // The request is held open until answered; on timeout Claude Code shows its own prompt.
-      const requestId = uid();
-      const item = addInbox({ category: 'approval', title: `${a.name} asks for permission`, body: detail, agent: a.name, requestId, ...where(surfaceId) });
-      store.notify(surfaceId, `Permission needed: ${event.tool_name}`, a.name, 'approval', false);
-      const decision = await new Promise<'allow' | 'deny' | 'expired'>((resolve) => {
-        const timer = setTimeout(() => resolve('expired'), Math.min(590, state.settings.approvalTimeout) * 1000);
-        approvals.set(requestId, (d) => { clearTimeout(timer); resolve(d); });
-      });
-      approvals.delete(requestId);
-      updateInbox(item, { answer: decision, read: true });
-      record({ type: 'permission', title: `Permission ${decision} for ${a.name}`, detail, agent: a.name, ...where(surfaceId) });
-      if (decision === 'expired') return null;
-      set(a, 'Working', 'inferred');
-      return { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: decision } } };
+      // Claude Code asks in the terminal; the bell points there.
+      note('approval', `Permission needed: ${detail}`);
+      break;
     }
     case 'Notification': {
       const message = String(event.message ?? 'Claude Code needs your attention');
       const approval = /permission/i.test(message);
       set(a, approval ? 'Needs Attention' : 'Waiting', 'reported');
+      a.activity = message;
       record({ type: 'agent.input', title: `${a.name} needs input`, detail: message, agent: a.name, ...where(surfaceId) });
       note(approval ? 'approval' : 'question', message);
       break;
     }
     case 'Stop':
       set(a, 'Completed', 'reported');
+      a.activity = 'Finished its turn, waiting for you';
       for (const c of agents.values()) if (c.parentId === surfaceId && c.status === 'Working') set(c, 'Completed', 'inferred');
       record({ type: 'task.completed', title: `${a.name} finished its turn`, detail: a.task, agent: a.name, ...where(surfaceId) });
       note('completed', String(event.last_assistant_message ?? 'Claude Code finished its turn').slice(0, 300));
@@ -146,6 +157,7 @@ export async function claudeHook(surfaceId: string, event: Record<string, any>):
     case 'StopFailure':
       set(a, 'Failed', 'reported');
       a.error = String(event.error ?? 'The turn ended with an error');
+      a.activity = `Error: ${a.error}`;
       record({ type: 'agent.failed', title: `${a.name} failed`, detail: a.error, agent: a.name, ...where(surfaceId) });
       note('error', a.error);
       break;

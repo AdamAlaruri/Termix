@@ -8,7 +8,7 @@ import { keysFor } from '../keys';
 import { pluginCommands } from '../plugins';
 import * as store from '../store';
 import { emit, state } from '../store';
-import { openDiagram } from '../views/Canvas';
+import { openPlan } from '../plans';
 import { editProfile } from '../views/Profiles';
 import { openHost, openProfile, openSetting, settingsIndex } from '../views/Settings';
 import { Icon } from './icons';
@@ -26,7 +26,7 @@ function fadeOut() {
   setTimeout(() => ghost.remove(), 130);
 }
 
-export const close = () => { fadeOut(); state.overlay = null; state.menu = null; state.prompt = null; emit(false); };
+export const close = () => { fadeOut(); state.overlay = null; state.menu = null; state.prompt = null; state.folder = null; emit(false); };
 
 /** Fuzzy score: every query letter in order; word starts and runs count extra. 0 means no match. */
 function score(query: string, text: string): number {
@@ -99,13 +99,13 @@ function entriesFor(projectCommands: { name: string; command: string }[], cwd?: 
       run: () => store.selectSurface(s.id),
     })),
     ...[...agentsApi.agents.values()].map((a): Entry => ({
-      category: 'Agents', icon: 'sparkle', title: a.name, hint: a.status, keywords: a.task, run: () => store.selectSurface(a.surfaceId),
+      category: 'Agents', icon: /claude/i.test(a.name) ? 'claude' : 'bot', title: a.name, hint: a.status, keywords: a.task, run: () => store.selectSurface(a.surfaceId),
     })),
     ...data.profiles.flatMap((p): Entry[] => [
-      { category: 'Agents', icon: p.icon ?? 'bot', title: `Start ${p.name}`, hint: p.cli, keywords: `${p.description} ${p.role ?? ''}`, run: () => { agentsApi.launch(p.id); } },
+      { category: 'Agents', icon: p.cli === 'claude' ? 'claude' : p.icon ?? 'bot', title: `Start ${p.name}`, hint: p.cli, keywords: `${p.description} ${p.role ?? ''}`, run: () => { agentsApi.launch(p.id); } },
       { category: 'Agents', icon: 'sliders', title: `Edit ${p.name}`, hint: 'Profile', run: () => editProfile(p.id) },
     ]),
-    ...data.diagrams.map((d): Entry => ({ category: 'Workflows', icon: 'type-hierarchy', title: d.name, hint: `${d.nodes.length} nodes`, run: () => openDiagram(d.id) })),
+    ...data.diagrams.map((d): Entry => ({ category: 'Workflows', icon: 'type-hierarchy', title: d.name, hint: `${d.nodes.length} tasks`, run: () => openPlan(d.id) })),
     ...settingsIndex().map((x): Entry => ({ category: 'Settings', icon: 'settings-gear', title: x.label, hint: x.section, keywords: x.keywords, run: () => openSetting(x.section, x.label) })),
     ...commandEntries(projectCommands, cwd),
   ];

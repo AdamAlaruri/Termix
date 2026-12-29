@@ -2,7 +2,9 @@
 // so terminals keep their state and web pages do not reload when the layout changes.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PaneNode, Surface, Workspace } from '../../shared/types';
+import { statusOf as agentStatus } from '../agents';
 import { bridge } from '../bridge';
+import { assignment } from '../team';
 import { closeSurfaces, renameSurface, run } from '../commands';
 import { keysFor } from '../keys';
 import * as layout from '../layout';
@@ -67,12 +69,13 @@ function TabBar({ w, pane, focused }: { w: Workspace; pane: PaneNode; focused: b
         {pane.surfaces.map((id, i) => {
           const s = w.surfaces[id];
           const unread = store.unread((n) => n.surfaceId === id) > 0;
+          const job = assignment(id);
           return (
             <div
               key={id}
               className={`tab ${pane.active === id ? 'active' : ''}`}
               data-surface={id}
-              title={s.kind === 'browser' ? s.url : s.cwd}
+              title={s.kind === 'browser' ? s.url : job ? `${job.agent}: ${job.task} (${job.state})\n${agentStatus(id)?.activity ?? ''}` : s.cwd}
               draggable
               onDragStart={(e) => { e.dataTransfer.setData('text/surface', id); setTimeout(() => document.body.classList.add('tab-drag'), 0); }}
               onDragEnd={() => document.body.classList.remove('tab-drag')}
@@ -83,8 +86,8 @@ function TabBar({ w, pane, focused }: { w: Workspace; pane: PaneNode; focused: b
               onAuxClick={(e) => { if (e.button === 1) closeSurfaces([id]); }}
               onContextMenu={(e) => openMenu(e, tabMenu(w, pane, id))}
             >
-              <Icon name={s.kind === 'browser' ? 'globe' : 'terminal'} size={13} />
-              <span className="ellipsis">{store.surfaceTitle(s)}</span>
+              <Icon name={s.kind === 'browser' ? 'globe' : /claude/i.test(state.meta[id]?.agent ?? '') ? 'claude' : 'terminal'} size={13} />
+              <span className="ellipsis">{store.surfaceTitle(s)}{job && <small className={`tab-task st-${job.state}`}>{job.task}</small>}</span>
               {s.exitCode !== undefined && <span className="exit">{s.exitCode}</span>}
               {unread && <span className="tab-dot" />}
               <button className="tab-close" title="Close tab" onClick={(e) => { e.stopPropagation(); closeSurfaces([id]); }}><Icon name="close" size={11} /></button>

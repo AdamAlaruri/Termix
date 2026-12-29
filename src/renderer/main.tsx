@@ -4,6 +4,8 @@ import type { Boot, SurfaceMeta } from '../shared/types';
 import * as agentsApi from './agents';
 import { registerApi } from './api';
 import { data, loadData } from './data';
+import { watchDocs } from './docs';
+import { assignProjectColors, assignSessionColors } from './projectColors';
 import * as metrics from './metrics';
 import * as plugins from './plugins';
 import * as snapshots from './snapshots';
@@ -15,11 +17,14 @@ import { commandFor } from './keys';
 import * as store from './store';
 import { emit, state, useStore } from './store';
 import * as terminals from './terminals';
+import { dock, watchTeams } from './team';
+import { WorkflowDock } from './views/Orchestration';
 import { Header } from './ui/Header';
 import { Overlays } from './ui/Overlays';
 import { Sidebar } from './ui/Sidebar';
 import { Stage } from './ui/Stage';
 import { Boundary } from './ui/Boundary';
+import { Welcome } from './ui/Welcome';
 
 function App() {
   useStore();
@@ -29,22 +34,29 @@ function App() {
       document.documentElement.dataset.theme = terminals.isDark() ? 'dark' : 'light';
       terminals.applySettings();
     };
-    document.documentElement.style.setProperty('--accent', accentColor);
     apply();
     const media = matchMedia('(prefers-color-scheme: dark)');
     media.addEventListener('change', apply);
     return () => media.removeEventListener('change', apply);
   }, [theme, fontFamily, fontSize, scrollback, accentColor]);
 
+  // One accent for the whole app; project colors only identify projects in cross-project lists.
+  useEffect(() => { document.documentElement.style.setProperty('--accent', accentColor); }, [accentColor]);
+  useEffect(() => { assignProjectColors(); }, [state.projects]);
+  const sessions = state.workspaces.map((w) => w.id).join();
+  useEffect(() => { assignSessionColors(); }, [sessions]);
+
+  const blank = !store.hasFolders();
   return (
     <div className="app">
       <Header />
       <div className="app-body">
-        <Rail />
-        {state.sidebarVisible && (state.view === 'workspace' || state.view === 'map' || state.view === 'project') && <Boundary name="sidebar"><Sidebar /></Boundary>}
+        {!blank && <Rail />}
+        {!blank && state.sidebarVisible && (state.view === 'workspace' || state.view === 'map') && <Boundary name="sidebar"><Sidebar /></Boundary>}
         <main>
-          <Boundary name="terminals"><Stage /></Boundary>
-          <Boundary name={state.view} key={state.view}><ViewHost /></Boundary>
+          {!blank && dock.on && state.view === 'workspace' && <WorkflowDock />}
+          {!blank && <Boundary name="terminals"><Stage /></Boundary>}
+          {blank && state.view !== 'settings' ? <Welcome /> : <Boundary name={state.view} key={state.view}><ViewHost /></Boundary>}
         </main>
       </div>
       <Boundary name="dialog" key={state.overlay ?? ''}><Overlays /></Boundary>
@@ -108,6 +120,7 @@ async function boot() {
     bridge.send('flushed');
   });
   registerApi();
+  watchTeams();
 
   window.addEventListener('keydown', onKey, true);
   // Dropping a file on a terminal must not navigate the window.
@@ -135,6 +148,7 @@ async function boot() {
   }
   plugins.reload();
   createRoot(document.getElementById('root')!).render(<App />);
+  watchDocs();
   pollGit();
 }
 

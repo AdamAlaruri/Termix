@@ -28,11 +28,13 @@ export interface Project {
   id: string;
   name: string;
   icon: string;
+  /** `#rrggbb`, or empty for the app accent. */
+  color: string;
   dir: string;
   starred: boolean;
   archived: boolean;
   expanded: boolean;
-  aiMaps: boolean;
+  autoDocs: boolean;
 }
 
 /** What the Rust side keeps: every project and session. */
@@ -92,9 +94,6 @@ export interface Settings {
   historyEnabled: boolean;
   historyDays: number;
   searchUrl: string;
-  /** Let the inbox answer Claude Code permission requests. */
-  inboxApprovals: boolean;
-  approvalTimeout: number;
   autoSnapshotMinutes: number;
   workflowConcurrency: number;
   externalEditor: string;
@@ -117,8 +116,6 @@ export const defaultSettings: Settings = {
   historyEnabled: true,
   historyDays: 30,
   searchUrl: 'https://duckduckgo.com/?q=%s',
-  inboxApprovals: false,
-  approvalTimeout: 60,
   autoSnapshotMinutes: 15,
   workflowConcurrency: 3,
   externalEditor: 'code',
@@ -209,6 +206,8 @@ export interface Agent {
   status: AgentStatus;
   source: Source;
   task?: string;
+  /** What it is doing right now, from the last thing it reported. */
+  activity?: string;
   error?: string;
   started: number;
   lastActivity: number;
@@ -217,23 +216,6 @@ export interface Agent {
 }
 
 export type NoteCategory = 'attention' | 'approval' | 'question' | 'error' | 'completed' | 'info';
-
-export interface InboxItem {
-  id: string;
-  time: number;
-  category: NoteCategory;
-  title: string;
-  body: string;
-  workspaceId?: string;
-  surfaceId?: string;
-  agent?: string;
-  project?: string;
-  read: boolean;
-  dismissed: boolean;
-  /** Set while a permission request waits for an answer. */
-  requestId?: string;
-  answer?: 'allow' | 'deny' | 'expired';
-}
 
 export interface ActivityEvent {
   id?: number;
@@ -260,9 +242,17 @@ export interface WorkflowTask {
   /** Success also requires the output to contain this text. */
   expect?: string;
   timeoutMin?: number;
+  when?: { task: string; contains: string; not?: boolean };
 }
 
-export interface Workflow { id: string; name: string; tasks: WorkflowTask[] }
+export interface Workflow { id: string; name: string; /** Whose memory its agents read and add to. */ projectId?: string; tasks: WorkflowTask[] }
+
+/** The orchestrator of one workflow: what it was asked, what it did, and the plan awaiting approval. */
+export interface Orchestration {
+  objective: string;
+  log: { time: number; text: string }[];
+  proposal?: import('../renderer/orchestrate').Plan;
+}
 
 export type TaskStatus = 'pending' | 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped';
 export interface TaskRun { id: string; status: TaskStatus; attempts: number; started?: number; ended?: number; exitCode?: number; output: string }
@@ -278,9 +268,17 @@ export interface WorkflowRun {
   tasks: Record<string, TaskRun>;
 }
 
-export type NodeKind = 'project' | 'orchestrator' | 'manager' | 'worker' | 'terminal' | 'researcher' | 'testing' | 'git' | 'workflow' | 'custom' | 'group';
+export type NodeKind = 'project' | 'orchestrator' | 'manager' | 'worker' | 'terminal' | 'researcher' | 'testing' | 'git' | 'workflow' | 'custom' | 'group' | 'condition' | 'parallel' | 'input' | 'output';
 
 export interface CanvasNode {
+  /** The session this task is assigned to, its phase, and whether it receives earlier results. */
+  session?: string;
+  group?: string;
+  context?: boolean;
+  /** The task message that handed this to a terminal; answering it finishes the task. */
+  message?: string;
+  /** Run only if an earlier task's output does (or does not) contain a text. */
+  when?: { task: string; contains: string; not?: boolean };
   retries?: number;
   expect?: string;
   timeoutMin?: number;
@@ -306,8 +304,16 @@ export interface CanvasNode {
 }
 
 /** `parent` is organisational only. `depends` runs `to` after `from` succeeds. */
-export interface CanvasEdge { id: string; from: string; to: string; kind: 'parent' | 'depends' }
-export interface Diagram { id: string; name: string; nodes: CanvasNode[]; edges: CanvasEdge[]; pan: { x: number; y: number }; zoom: number }
+export interface CanvasEdge { id: string; from: string; to: string; kind: 'parent' | 'depends' | 'talks' }
+export interface Diagram {
+  /** Set for project workflows; sessionId narrows one to a session. */
+  projectId?: string;
+  /** A drawing in Agentic Workflows: what the user wants, not something that runs. */
+  design?: boolean;
+  sessionId?: string;
+  orchestrator?: Orchestration;
+  /** A run in real terminals: the session holding them, and what each finished task reported. */
+  team?: { session: string; on: boolean; results: Record<string, string> }; id: string; name: string; nodes: CanvasNode[]; edges: CanvasEdge[]; pan: { x: number; y: number }; zoom: number }
 
 export interface SshHost { id: string; name: string; host: string; user?: string; port?: number; identity?: string; remoteDir?: string }
 

@@ -44,7 +44,8 @@ export async function restore(s: SnapshotData) {
   const wanted = new Set(s.workspaces.map((w) => w.id));
   const removed = state.workspaces.filter((w) => !wanted.has(w.id)).map((w) => w.id);
   await store.change({ op: 'revive', ids: [...wanted] });
-  const fallback = store.active().projectId;
+  const fallback = store.active()?.projectId ?? state.projects[0]?.id;
+  if (!fallback) throw new Error('Create a project folder before restoring a snapshot');
   state.workspaces = s.workspaces.map((w) => ({ ...w, projectId: store.project(w.projectId) ? w.projectId : fallback, archived: false, status: [] }));
   state.activeWorkspace = state.workspaces.some((w) => w.id === s.activeWorkspace) ? s.activeWorkspace : state.workspaces[0].id;
   state.archived = state.archived.filter((w) => !wanted.has(w.id));

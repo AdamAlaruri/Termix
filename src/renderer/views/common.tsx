@@ -1,3 +1,4 @@
+import { Icon } from '../ui/icons';
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import { emit, MenuItem, state } from '../store';
 
@@ -28,7 +29,7 @@ export const Btn = ({ children, primary, danger, ...p }: React.ButtonHTMLAttribu
   <button type="button" {...p} className={`btn ${primary ? 'primary' : ''} ${danger ? 'danger' : ''}`}>{children}</button>;
 
 /** Renders only the rows in view; rows have a fixed height. */
-export function VirtualList<T>({ items, height, render, empty }: { items: T[]; height: number; render: (item: T, i: number) => ReactNode; empty: string }) {
+export function VirtualList<T>({ items, height, render, empty }: { items: T[]; height: number; render: (item: T, i: number) => ReactNode; empty: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, h: 600 });
   useEffect(() => {
@@ -44,7 +45,7 @@ export function VirtualList<T>({ items, height, render, empty }: { items: T[]; h
   const last = Math.min(items.length, Math.ceil((view.top + view.h) / height) + 5);
   return (
     <div className="vlist" ref={ref}>
-      {!items.length && <div className="empty">{empty}</div>}
+      {!items.length && (typeof empty === 'string' ? <div className="empty">{empty}</div> : empty)}
       <div style={{ height: items.length * height, position: 'relative' }}>
         {items.slice(first, last).map((item, i) => (
           <div key={first + i} style={{ position: 'absolute', top: (first + i) * height, height, left: 0, right: 0 }}>{render(item, first + i)}</div>
@@ -52,6 +53,29 @@ export function VirtualList<T>({ items, height, render, empty }: { items: T[]; h
       </div>
     </div>
   );
+}
+
+export const timeOfDay = (t: number) => new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+export function dayLabel(t: number) {
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 86_400_000);
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  return new Date(t).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+}
+/** A newest-first list with a heading row before each day, for VirtualList. */
+export function byDay<T extends { time: number }>(items: T[]) {
+  const out: ({ day: string; item?: undefined } | { day?: undefined; item: T })[] = [];
+  let last = '';
+  for (const item of items) {
+    const day = dayLabel(item.time);
+    if (day !== last) out.push({ day: (last = day) });
+    out.push({ item });
+  }
+  return out;
+}
+
+export function EmptyState({ icon, title, children }: { icon: string; title: string; children?: ReactNode }) {
+  return <div className="empty-state"><span className="page-icon"><Icon name={icon} size={20} /></span><b>{title}</b>{children && <p>{children}</p>}</div>;
 }
 
 export const clock = (t: number) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });

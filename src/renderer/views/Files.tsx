@@ -24,6 +24,7 @@ import { svc } from '../svc';
 import { isDark } from '../terminals';
 import { bridge } from '../bridge';
 import { ask, Btn, confirm, menu, report, View } from './common';
+import { Select } from './controls';
 
 interface Entry { name: string; path: string; dir: boolean }
 interface Doc { path: string; kind: string; text: string; saved: string; mtime: number; state?: EditorState; preview?: boolean }
@@ -176,6 +177,9 @@ function Tree({ dir, depth }: { dir: string; depth: number }) {
   })}</>;
 }
 
+const projectFor = (dir: string) => state.projects.find((p) => p.dir && dir.toLowerCase().startsWith(p.dir.toLowerCase()));
+const rootName = (dir: string) => { const p = projectFor(dir); return p?.dir.toLowerCase() === dir.toLowerCase() ? p.name : store.shortPath(dir); };
+
 export function Files() {
   useStore();
   const [query, setQuery] = useState('');
@@ -202,16 +206,17 @@ export function Files() {
   const markdownDoc = doc?.path.toLowerCase().endsWith('.md');
   return (
     <View title="Files" flush actions={<>
-      <select value={active} onChange={(e) => setRoot(e.target.value)}>{list.map((r) => <option key={r} value={r}>{store.shortPath(r)}</option>)}</select>
-      <Btn onClick={() => bridge.invoke<string | undefined>('dialog:folder').then((p) => { if (!p) return; data.roots = [...new Set([...data.roots, p])]; save('roots'); setRoot(p); })}>Add project folder</Btn>
-      {data.roots.includes(active) && <Btn onClick={() => { data.roots = data.roots.filter((r) => r !== active); save('roots'); }}>Remove folder</Btn>}
-      <Btn onClick={() => { listings.clear(); refresh(active); expanded.forEach(load); }}>Refresh</Btn>
+      <i className="project-dot" style={{ background: projectFor(active)?.color ?? 'var(--text-3)' }} />
+      <Select label="Folder" value={active} change={setRoot} options={list.map((r): [string, string] => [r, rootName(r)])} />
+      <button type="button" className="icon-btn" title="Add folder" aria-label="Add folder" onClick={() => bridge.invoke<string | undefined>('dialog:folder').then((p) => { if (!p) return; data.roots = [...new Set([...data.roots, p])]; save('roots'); setRoot(p); })}><Icon name="new-folder" size={15} /></button>
+      {data.roots.includes(active) && <button type="button" className="icon-btn" title="Remove folder from this list" aria-label="Remove folder from this list" onClick={() => { data.roots = data.roots.filter((r) => r !== active); save('roots'); }}><Icon name="close" size={15} /></button>}
+      <button type="button" className="icon-btn" title="Refresh" aria-label="Refresh" onClick={() => { listings.clear(); refresh(active); expanded.forEach(load); }}><Icon name="refresh" size={15} /></button>
     </>}>
       <div className="files">
         <div className="tree" onContextMenu={(e) => menu(e, entryMenu({ name: base(active), path: active, dir: true }))}>
-          <input placeholder="Find file" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <label className="tree-search"><Icon name="search" size={13} /><input placeholder="Find file" aria-label="Find file" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
           {query
-            ? found.map((f) => <div key={f.path} className="tree-row" onClick={() => !f.dir && open(f.path).catch(report)}><span className="tree-icon"><FileIcon name={f.name} /></span><span className="ellipsis">{f.name}</span></div>)
+            ? found.map((f) => <div key={f.path} className="tree-row" onClick={() => !f.dir && open(f.path).catch(report)}><span className="tree-icon"><FileIcon name={f.name} /></span><span className="ellipsis">{f.name}</span><small className="ellipsis">{parent(f.path).slice(active.length + 1)}</small></div>)
             : <Tree dir={active} depth={0} />}
         </div>
         <div className="editor">
@@ -227,6 +232,7 @@ export function Files() {
             {doc?.kind === 'text' && <Btn onClick={() => saveDoc(doc)} disabled={doc.text === doc.saved}>Save</Btn>}
             {doc && <Btn onClick={() => svc('openInEditor', doc.path).catch(report)}>Open externally</Btn>}
           </div>
+          {doc && <div className="crumbs" title={doc.path}>{(doc.path.startsWith(active) ? [base(active), ...doc.path.slice(active.length).split(/[\\/]/).filter(Boolean)] : [doc.path]).map((part, i) => <span key={i}>{i > 0 && <Icon name="chevron-right" size={11} />}{part}</span>)}</div>}
           {!doc && <div className="empty">Select a file. Ctrl+click “file:line” in a terminal to open it here.</div>}
           {doc?.kind === 'text' && (doc.preview ? <Markdown text={doc.text} /> : <Editor key={doc.path} doc={doc} />)}
           {doc?.kind === 'image' && <div className="image"><img src={doc.text} alt={base(doc.path)} /></div>}

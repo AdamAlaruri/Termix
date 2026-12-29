@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as store from '../store';
 import { emit, MenuItem, state, useStore } from '../store';
+import { FolderDialog } from './FolderDialog';
 import { close, Search } from './Search';
 
 function MenuList({ items, x, y, parentWidth = 0 }: { items: MenuItem[]; x: number; y: number; parentWidth?: number }) {
@@ -83,7 +84,7 @@ function Prompt() {
 
 export function Overlays() {
   useStore();
-  const open = state.overlay || state.menu || state.prompt;
+  const open = state.overlay || state.menu || state.prompt || state.folder;
   // Menus take no focus, so Escape is caught at the window.
   useEffect(() => {
     if (!state.menu) return;
@@ -94,11 +95,11 @@ export function Overlays() {
   if (!open) return null;
   return (
     <div
-      className={`scrim ${state.prompt || (state.overlay && state.overlay !== 'notifications') ? 'dim' : ''}`}
+      className={`scrim ${state.prompt || state.folder || (state.overlay && state.overlay !== 'notifications') ? 'dim' : ''}`}
       onMouseDown={close}
       onContextMenu={(e) => { e.preventDefault(); close(); }}
     >
-      {state.prompt ? <Prompt /> : (
+      {state.prompt ? <Prompt /> : state.folder ? <FolderDialog key={state.folder.id ?? 'new'} id={state.folder.id} /> : (
         <>
           {state.overlay && state.overlay !== 'notifications' && <Search key={state.overlay} mode={state.overlay} />}
           {state.overlay === 'notifications' && <Notifications />}

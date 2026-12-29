@@ -1,17 +1,13 @@
 import { useState } from 'react';
 import type { Project, Workspace } from '../../shared/types';
 import { bridge } from '../bridge';
-import { closeWorkspaces, openProject, renameWorkspace, run } from '../commands';
+import { closeWorkspaces, folderDialog, renameWorkspace, run } from '../commands';
 import { keysFor } from '../keys';
 import * as layout from '../layout';
 import * as store from '../store';
 import { emit, MenuItem, state, useStore } from '../store';
 import { Icon } from './icons';
 
-const colors: [string, string][] = [
-  ['Red', '#d0453c'], ['Orange', '#cc5a18'], ['Amber', '#bfa024'], ['Olive', '#8fbc3a'], ['Green', '#35b866'], ['Teal', '#27bdbd'],
-  ['Blue', '#3a72d8'], ['Indigo', '#4a47c4'], ['Purple', '#8532b5'], ['Magenta', '#c02d6b'], ['Brown', '#c4761c'], ['Charcoal', '#7d93c4'],
-];
 
 export function TopButtons() {
   useStore();
@@ -48,14 +44,7 @@ function sessionMenu(w: Workspace): MenuItem[] {
     { label: w.pinned ? 'Unpin' : 'Pin to Top of Project', run: () => store.togglePin(w.id) },
     { label: 'Rename Session…', keys: keysFor('workspace.rename'), run: () => renameWorkspace(w.id) },
     { label: 'Duplicate Session', run: () => store.change({ op: 'sessionDuplicate', id: w.id }) },
-    {
-      label: 'Session Color', sub: [
-        { label: 'Clear Color', run: () => { w.color = undefined; emit(); } },
-        {},
-        ...colors.map(([label, swatch]) => ({ label, swatch, run: () => { w.color = swatch; emit(); } })),
-      ],
-    },
-    { label: 'Workflow Map', run: () => store.selectWorkspace(w.id, 'map') },
+    { label: 'Project Workflow', run: () => store.selectWorkspace(w.id, 'map') },
     { label: 'Reopen Closed Tab', keys: keysFor('surface.reopen'), disabled: !w.closed?.length, run: () => { store.selectWorkspace(w.id, 'workspace'); store.reopenClosed(w.id); } },
     { label: 'Open Folder in Explorer', run: () => bridge.send('open:folder', store.focusedSurface(w).cwd) },
     {},
@@ -79,10 +68,9 @@ export function projectMenu(p: Project): MenuItem[] {
   const open = (view: string) => () => { const first = store.sessionsOf(p.id)[0]; if (first) store.selectWorkspace(store.active().projectId === p.id ? store.active().id : first.id, view); };
   return [
     { label: 'New Session', run: () => store.createWorkspace({ projectId: p.id }) },
-    { label: 'Workflow Map', run: open('map') },
-    { label: 'Project Settings', run: open('project') },
+    { label: 'Project Workflow', run: open('map') },
     { label: p.starred ? 'Unstar Project' : 'Star Project', run: () => patch({ starred: !p.starred }) },
-    { label: 'Rename Project…', run: () => { state.prompt = { title: 'Rename project', value: p.name, ok: (name) => { patch({ name }); } }; emit(false); } },
+    { label: 'Customize Project…', run: () => folderDialog(p.id) },
     { label: 'Open Folder in Explorer', run: () => bridge.send('open:folder', p.dir) },
     {},
     { label: 'Move Up', disabled: i === 0, run: () => store.change({ op: 'projectMove', id: p.id, to: i - 1 }) },
@@ -118,7 +106,6 @@ function Row({ w, label }: { w: Workspace; label?: string }) {
   return (
     <div
       className={`row session ${selected ? 'selected' : ''} ${over ? 'drop' : ''}`}
-      style={w.color ? ({ '--row-color': w.color } as React.CSSProperties) : undefined}
       data-workspace={w.id}
       draggable
       onDragStart={(e) => e.dataTransfer.setData('text/workspace', w.id)}
@@ -140,7 +127,7 @@ function Row({ w, label }: { w: Workspace; label?: string }) {
         {count > 0 && <span className="badge">{count}</span>}
         {w.pinned && <Icon name="pin" size={12} />}
         <span className="ellipsis">{label ?? store.workspaceTitle(w)}</span>
-        {(agent || agentState) && <span className={`row-dot ${agentState === 'Needs input' ? 'waiting' : ''}`} title={`${agent ?? 'Claude Code'} · ${agentState ?? 'Running'}`} />}
+        {(agent || agentState) && <span className={`row-dot ${agentState === 'Needs input' ? 'waiting' : ''}`} title={`${agent ?? 'Claude Code'} · ${agentState ?? 'Running'}`}>{/claude/i.test(agent ?? 'Claude') && <Icon name="claude" size={11} />}</span>}
         <button
           className={`row-star ${w.starred ? 'on' : ''}`} title={w.starred ? 'Remove from Starred' : 'Add to Starred'} aria-pressed={!!w.starred}
           onClick={(e) => { e.stopPropagation(); store.toggleStar(w.id); }} onDoubleClick={(e) => e.stopPropagation()}
@@ -190,14 +177,15 @@ function ProjectGroup({ p, query }: { p: Project; query: string }) {
         onContextMenu={(e) => openMenu(e, projectMenu(p))}
       >
         <Icon name={open ? 'chevron-down' : 'chevron-right'} size={13} />
-        <Icon name={p.icon} size={14} />
+        <span className={`folder-icon ${open ? 'open' : ''}`} style={p.color ? ({ '--folder': p.color } as React.CSSProperties) : undefined}><Icon name={p.icon} size={14} /></span>
         <span className="ellipsis">{p.name}</span>
         {!open && count > 0 && <span className="badge">{count}</span>}
         {p.starred && <span className="project-star"><Icon name="star-full" size={11} /></span>}
+        <button className="row-close" title="Customize project" onClick={(e) => { e.stopPropagation(); folderDialog(p.id); }}><Icon name="sliders" size={13} /></button>
         <button className="row-close" title="New session" onClick={(e) => { e.stopPropagation(); store.createWorkspace({ projectId: p.id }); }}><Icon name="plus" size={13} /></button>
         <button className="row-close" title="Project menu" onClick={(e) => openMenu(e, projectMenu(p))}><Icon name="ellipsis" size={13} /></button>
       </div>
-      {open && <div className="sessions">{rows.map((w) => <Row key={w.id} w={w} />)}</div>}
+      <div className={`sessions-wrap ${open ? 'open' : ''}`} inert={!open}><div className="sessions">{rows.map((w) => <Row key={w.id} w={w} />)}</div></div>
     </div>
   );
 }
@@ -265,7 +253,7 @@ export function Sidebar() {
         )}
       </div>
       <div className="sidebar-foot">
-        <button className="foot-button" onClick={() => openProject()} title={`Open a folder as a project (${keysFor('project.new')})`}><Icon name="plus" size={15} />Open project</button>
+        <button className="foot-button" onClick={() => folderDialog()} title={`New project (${keysFor('project.new')})`}><Icon name="plus" size={15} />New Project</button>
         <button className="tool" title="Settings and shortcuts" onClick={() => run('settings.open')}><Icon name="settings-gear" size={16} /></button>
       </div>
       <div className="sidebar-resize" onPointerDown={drag} />

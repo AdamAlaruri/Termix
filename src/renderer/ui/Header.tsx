@@ -61,20 +61,23 @@ function WindowControls() {
 export function Header() {
   useStore();
   const w = store.active();
-  const title = store.workspaceTitle(w);
+  const title = w ? store.workspaceTitle(w) : 'Welcome';
+  const project = w ? store.activeProject() : undefined;
   useEffect(() => { document.title = `${title} — Termix`; }, [title]);
   // data-tauri-drag-region only acts on the element that carries it, so controls stay clickable.
   return (
     <header className="header" data-tauri-drag-region>
       <div className="header-side" data-tauri-drag-region>
-        <TopButtons />
-        <span className="header-title ellipsis" data-tauri-drag-region title={store.focusedSurface(w)?.cwd}>{title}</span>
+        {w && <TopButtons />}
+        {project
+          ? <span className="header-project" data-tauri-drag-region title={project.dir}><Icon name={project.icon || 'folder'} size={14} /><span className="header-title ellipsis" data-tauri-drag-region>{project.name}</span></span>
+          : <span className="header-title ellipsis" data-tauri-drag-region>{title}</span>}
       </div>
-      <button className="search-trigger" onClick={() => run('search.open')}>
+      {w && <button className="search-trigger" onClick={() => run('search.open')}>
         <Icon name="search" size={14} />
         <span className="ellipsis">{state.view === 'workspace' ? 'Search projects, terminals, agents, commands' : 'Search Termix'}</span>
         <kbd>{keysFor('search.open')}</kbd>
-      </button>
+      </button>}
       <div className="header-side end" data-tauri-drag-region>
         <WindowControls />
       </div>

@@ -1,16 +1,22 @@
-// Dashboard, terminal table, resources, communication network and focus mode.
+// Dashboard, terminal table and communication network.
+import { workflowTab } from '../plans';
 import { Icon } from '../ui/icons';
 import { useEffect, useMemo, useState } from 'react';
 import type { Agent } from '../../shared/types';
 import * as agentsApi from '../agents';
-import { data, Panel, save, updateInbox } from '../data';
+import { data, save } from '../data';
 import { uid } from '../layout';
 import * as metrics from '../metrics';
 import * as store from '../store';
-import { emit, state, useStore } from '../store';
+import { state, useStore } from '../store';
 import { svc } from '../svc';
+import { folderDialog } from '../commands';
+import { Select } from './controls';
+import { projectOfEvent } from '../projectColors';
+import { eventIcon } from './Records';
 import { Spark } from './Resources';
-import { bytes, Btn, clock, confirm, duration, menu, report, View } from './common';
+import { show } from './Shell';
+import { bytes, Btn, clock, duration, menu, View, timeOfDay } from './common';
 
 interface Row {
   id: string; name: string; workspace: string; project: string; branch: string; agent?: Agent; process: string;
@@ -37,7 +43,8 @@ function useTick(ms = 2000) {
   useEffect(() => { const t = setInterval(() => { if (!document.hidden) set((n) => n + 1); }, ms); return () => clearInterval(t); }, [ms]);
 }
 
-function TerminalTable({ compact }: { compact?: boolean }) {
+function TerminalTable() {
+  const compact = false;
   useStore();
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<keyof Row>('status');
@@ -52,7 +59,7 @@ function TerminalTable({ compact }: { compact?: boolean }) {
     <>
       {!compact && <div className="toolbar">
         <input placeholder="Search terminals" value={query} onChange={(e) => setQuery(e.target.value)} />
-        <select value={group} onChange={(e) => setGroup(e.target.value as '')}><option value="">No grouping</option><option value="project">Group by project</option><option value="workspace">Group by workspace</option></select>
+        <Select label="Grouping" value={group} change={setGroup} options={[['', 'No grouping'], ['project', 'Group by project'], ['workspace', 'Group by workspace']]} />
         <label className="inline"><input type="checkbox" checked={onlyAgents} onChange={(e) => setOnly(e.target.checked)} />Agents only</label>
       </div>}
       <table className="table">
@@ -107,63 +114,139 @@ function AgentList({ filter = () => true }: { filter?: (a: Agent) => boolean }) 
   ))}</>;
 }
 
-function devServers() {
-  return Object.entries(state.meta).flatMap(([id, m]) => m.ports.map((port) => ({ id, port })));
+const devServers = () => Object.entries(state.meta).flatMap(([id, m]) => m.ports.map((port) => ({ id, port })));
+
+function Metric({ label, value, note, onClick, children }: { label: string; value: React.ReactNode; note: string; onClick: () => void; children?: React.ReactNode }) {
+  return (
+    <button type="button" className="dash-metric" onClick={onClick}>
+      <span>{label}</span>
+      <b>{value}</b>
+      <small>{note}</small>
+      {children}
+    </button>
+  );
 }
 
-const panels: Record<string, [string, () => React.ReactNode]> = {
-  agents: ['Active agents', () => <AgentList />],
-  terminals: ['Terminal sessions', () => <TerminalTable compact />],
-  git: ['Git status', () => <>{Object.entries(state.git).filter(([, g]) => g.branch).map(([dir, g]) => <div className="list-row" key={dir}><span className="ellipsis">{store.shortPath(dir)}</span><span className="spacer" /><span>{g.branch}{g.dirty ? ' *' : ''}</span></div>)}</>],
-  servers: ['Running development servers', () => <>{devServers().map((s) => <div className="list-row" key={`${s.id}:${s.port}`} onClick={() => { state.view = 'workspace'; store.splitPane('right', 'browser', { url: `http://localhost:${s.port}` }); }}>localhost:{s.port}<span className="spacer" /><span className="muted">{store.ownerOf(s.id) ? store.surfaceTitle(store.ownerOf(s.id)!.surfaces[s.id]) : ''}</span></div>)}{!devServers().length && <div className="empty">No listening ports.</div>}</>],
-  cpu: ['CPU usage', () => <><div className="big">{(metrics.samples.at(-1)?.total.cpu ?? 0).toFixed(1)}%</div><Spark values={metrics.samples.map((s) => s.total.cpu)} /></>],
-  memory: ['Memory usage', () => <><div className="big">{bytes(metrics.samples.at(-1)?.total.mem ?? 0)}</div><Spark values={metrics.samples.map((s) => s.total.mem)} /></>],
-  project: ['Project information', () => {
-    const count = new Map<string, number>();
-    for (const r of rows()) count.set(r.project, (count.get(r.project) ?? 0) + 1);
-    return <>{[...count].map(([p, n]) => <div className="list-row" key={p}><span className="ellipsis">{store.shortPath(p)}</span><span className="spacer" /><span className="muted">{n} terminals</span></div>)}</>;
-  }],
-  notifications: ['Notifications', () => <>{data.inbox.filter((i) => !i.dismissed).slice(0, 8).map((i) => <div className="list-row" key={i.id} onClick={() => i.surfaceId && store.selectSurface(i.surfaceId)}><span className={`tag ${i.category}`}>{i.category}</span><span className="ellipsis">{i.title}: {i.body}</span></div>)}</>],
-  workflows: ['Workflow execution', () => <>{data.runs.slice(0, 6).map((r) => <div className="list-row" key={r.id} onClick={() => { state.view = 'canvas'; emit(false); }}><span className={`tag ${r.status}`}>{r.status}</span><span className="ellipsis">{r.name}</span><span className="spacer" /><span className="muted">{Object.values(r.tasks).filter((t) => t.status === 'succeeded').length}/{Object.keys(r.tasks).length}</span></div>)}{!data.runs.length && <div className="empty">No runs.</div>}</>],
-  build: ['Build and test status', () => {
-    const list = data.runs.flatMap((r) => r.workflow.tasks.filter((t) => /build|test/i.test(t.title)).map((t) => ({ r, t, state: r.tasks[t.id] }))).slice(0, 8);
-    return <>{list.map((x) => <div className="list-row" key={`${x.r.id}${x.t.id}`}><span className={`tag ${x.state.status}`}>{x.state.status}</span><span>{x.t.title}</span><span className="spacer" /><span className="muted">{clock(x.r.started)}</span></div>)}{!list.length && <div className="empty">Shows workflow tasks whose name contains “build” or “test”.</div>}</>;
-  }],
-};
-
-const defaults: Panel[] = ['agents', 'notifications', 'terminals', 'cpu', 'memory', 'servers', 'git', 'workflows'].map((kind) => ({ id: kind, kind, span: kind === 'terminals' || kind === 'agents' ? 2 : 1 }));
+const Head = ({ title, children }: { title: string; children?: React.ReactNode }) => <h2 className="dash-head">{title}<span className="spacer" />{children}</h2>;
+const tint = (color?: string) => ({ '--folder': color || 'var(--text-3)' }) as React.CSSProperties;
+const troubled = ['Blocked', 'Failed', 'Needs Attention'];
+const liveState = (status: string) => (status === 'Working' ? 'running' : status === 'Failed' ? 'failed' : troubled.includes(status) || status === 'Waiting' ? 'blocked' : 'pending');
 
 export function Dashboard() {
   useStore();
   useTick();
-  const list = data.dashboard.length ? data.dashboard : defaults;
-  const set = (next: Panel[]) => { data.dashboard = next; save('dashboard'); };
+  const terminals = rows();
+  const agents = [...agentsApi.agents.values()];
+  const projects = state.projects.filter((p) => !p.archived);
+  const sessions = projects.flatMap((p) => state.workspaces.filter((w) => w.projectId === p.id && !w.archived).map((w) => {
+    const ids = Object.values(w.surfaces).filter((x) => x.kind === 'terminal').map((x) => x.id);
+    const own = terminals.filter((r) => ids.includes(r.id));
+    const working = own.filter((r) => r.agent?.status === 'Working').length;
+    const blocked = own.filter((r) => r.agent && troubled.includes(r.agent.status)).length;
+    return { p, w, count: ids.length, working, blocked, busy: own.filter((r) => r.process).length, agents: own.filter((r) => r.agent).length, branch: (w.cwd && state.git[w.cwd]?.branch) || '', last: Math.max(0, ...own.map((r) => r.last)) };
+  }));
+  const runs = data.runs.slice(0, 6).map((r) => {
+    const all = Object.values(r.tasks);
+    const owner = data.diagrams.find((d) => d.id === r.workflowId)?.projectId;
+    return { r, done: all.filter((t) => t.status === 'succeeded').length, total: all.length, project: projects.find((p) => p.id === owner) };
+  });
+  const total = metrics.samples.at(-1)?.total;
+  const servers = devServers();
+  const go = (view: string) => () => show(view);
+  const enter = (projectId: string) => () => {
+    const own = sessions.filter((x) => x.p.id === projectId);
+    const x = own.find((y) => y.w.id === state.activeWorkspace) ?? own[0];
+    if (x) store.selectWorkspace(x.w.id);
+  };
   return (
-    <View title="Dashboard" actions={<>
-      <Btn onClick={(e) => menu(e, Object.entries(panels).map(([kind, [label]]) => ({ label, run: () => set([...list, { id: uid(), kind, span: 1 }]) })))}>Add panel ▾</Btn>
-      <Btn onClick={() => set([])}>Reset</Btn>
-    </>}>
-      <div className="dashboard">
-        {list.filter((p) => panels[p.kind]).map((p, i) => (
-          <section
-            key={p.id} className="card" style={{ gridColumn: `span ${p.span}` }}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              const from = list.findIndex((x) => x.id === e.dataTransfer.getData('text/panel'));
-              if (from < 0) return;
-              const next = [...list];
-              next.splice(i, 0, ...next.splice(from, 1));
-              set(next);
-            }}
-          >
-            <header draggable onDragStart={(e) => e.dataTransfer.setData('text/panel', p.id)}>
-              <b>{panels[p.kind][0]}</b><span className="spacer" />
-              <Btn title="Change width" onClick={() => set(list.map((x) => (x.id === p.id ? { ...x, span: (x.span % 3) + 1 } : x)))}><Icon name="arrow-both" size={14} /></Btn>
-              <Btn title="Remove" onClick={() => set(list.filter((x) => x.id !== p.id))}><Icon name="close" size={14} /></Btn>
-            </header>
-            <div className="panel-body">{panels[p.kind][1]()}</div>
+    <View title="Dashboard" actions={<Btn primary onClick={() => folderDialog()}><Icon name="plus" size={14} />New Project</Btn>}>
+      <div className="dash-projects">
+        {projects.map((p) => {
+          const own = sessions.filter((x) => x.p.id === p.id);
+          const working = own.reduce((n, x) => n + x.working, 0);
+          const blocked = own.reduce((n, x) => n + x.blocked, 0);
+          return (
+            <button type="button" key={p.id} className="dash-project" style={tint(p.color)} onClick={enter(p.id)}>
+              <span className="dash-folder"><Icon name={p.icon} size={16} /></span>
+              <span className="dash-main"><b className="ellipsis">{p.name}</b><span className="ellipsis">{store.shortPath(p.dir)}</span></span>
+              <small>{own.length} session{own.length === 1 ? '' : 's'}{working ? ` · ${working} working` : ''}{blocked ? ` · ${blocked} blocked` : ''}</small>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="dash-strip">
+        <Metric label="Terminals" value={terminals.length} note={`${terminals.filter((r) => r.process).length} busy`} onClick={go('terminals')} />
+        <Metric label="Agents" value={agents.length} note={`${agents.filter((a) => a.status === 'Working').length} working`} onClick={go('terminals')} />
+        <Metric label="Dev servers" value={servers.length} note={servers.map((x) => `:${x.port}`).slice(0, 3).join(' ') || 'none'} onClick={go('resources')} />
+        <Metric label="CPU" value={`${(total?.cpu ?? 0).toFixed(0)}%`} note="all terminals" onClick={go('resources')}><Spark values={metrics.samples.map((x) => x.total.cpu)} /></Metric>
+        <Metric label="Memory" value={bytes(total?.mem ?? 0)} note="all terminals" onClick={go('resources')}><Spark values={metrics.samples.map((x) => x.total.mem)} /></Metric>
+      </div>
+
+      <div className="dash-cols">
+        <div className="dash-col">
+          <section>
+            <Head title="Running agents" />
+            {agents.length ? (
+              <div className="dash-agents">
+                {agents.map((a) => {
+                  const w = store.ownerOf(a.surfaceId);
+                  const project = projects.find((p) => p.id === w?.projectId);
+                  return (
+                    <button type="button" key={a.id} className={`live-card st-${liveState(a.status)}`} style={tint(project?.color)} onClick={() => store.selectSurface(a.surfaceId)}>
+                      <span className="live-head">
+                        <span className="live-icon"><Icon name={/claude/i.test(a.name) ? 'claude' : 'bot'} size={14} /></span>
+                        <span className="live-who"><b className="ellipsis">{a.name}</b><small className="ellipsis">{project?.name ?? 'No project'}{w ? ` · ${store.workspaceTitle(w)}` : ''}</small></span>
+                        <span className="state"><i />{a.status}</span>
+                      </span>
+                      <span className="live-activity">{a.activity ?? a.task ?? 'No activity reported yet'}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : <p className="dash-empty">No agents are running.</p>}
           </section>
-        ))}
+
+          <section>
+            <Head title="Sessions"><button type="button" className="link-btn" onClick={go('terminals')}>Terminal table</button></Head>
+            {sessions.length ? (
+              <div className="dash-table" role="table">
+                <div className="dash-tr th" role="row"><span>Session</span><span>Project</span><span>Branch</span><span>Terminals</span><span>Status</span></div>
+                {sessions.map((x) => (
+                  <button type="button" role="row" className="dash-tr" key={x.w.id} style={tint(x.p.color)} onClick={() => store.selectWorkspace(x.w.id)} title={x.last ? `Last activity ${clock(x.last)}` : undefined}>
+                    <span className="ellipsis">{store.workspaceTitle(x.w)}</span>
+                    <span className="ellipsis dim"><i className="project-dot" style={{ background: x.p.color }} /> {x.p.name}</span>
+                    <span className="ellipsis dim">{x.branch || '—'}</span>
+                    <span className="dim">{x.count}{x.agents ? ` · ${x.agents} agent${x.agents === 1 ? '' : 's'}` : ''}</span>
+                    <span className="status"><span className={`dot ${x.blocked ? 'bad' : x.working ? 'busy' : x.busy ? 'ok' : ''}`} />{x.blocked ? 'Blocked' : x.working ? 'Working' : x.busy ? 'Running' : 'Idle'}</span>
+                  </button>
+                ))}
+              </div>
+            ) : <p className="dash-empty">No sessions yet.</p>}
+          </section>
+        </div>
+
+        <aside className="dash-col">
+          <section>
+            <Head title="Workflow progress" />
+            {runs.map(({ r, done, total: n, project }) => (
+              <button type="button" key={r.id} className="dash-run" style={tint(project?.color)} onClick={() => { if (project) enter(project.id)(); workflowTab.value = 'saved'; show('builder'); }}>
+                <span className="ellipsis">{r.name}</span><small>{done}/{n} · {r.status}</small>
+                <span className="bar"><i style={{ width: `${n ? (done / n) * 100 : 0}%` }} /></span>
+              </button>
+            ))}
+            {!runs.length && <p className="dash-empty">No workflow has run yet.</p>}
+          </section>
+          <section>
+            <Head title="Recent activity"><button type="button" className="link-btn" onClick={go('activity')}>View all</button></Head>
+            {data.activity.slice(0, 10).map((e, i) => (
+              <button type="button" className="dash-row slim" key={`${e.time}-${i}`} style={tint(projectOfEvent(e)?.color)} onClick={go('activity')} title={clock(e.time)}>
+                <Icon name={eventIcon(e.type)} size={13} /><span className="ellipsis">{e.title}</span><span className="spacer" /><small>{timeOfDay(e.time)}</small>
+              </button>
+            ))}
+            {!data.activity.length && <p className="dash-empty">Nothing recorded yet.</p>}
+          </section>
+        </aside>
       </div>
     </View>
   );
@@ -226,48 +309,6 @@ export function Network() {
         {chosen.manual && <div className="list-row">Manually configured<span className="spacer" /><Btn onClick={() => data.links.filter((l) => l.from === chosen.from && l.to === chosen.to).forEach((l) => agentsApi.removeLink(l.id))}>Remove</Btn></div>}
         {chosen.events.map((e, i) => <div className="list-row" key={i}><span className="muted">{clock(e.time)}</span><span className="ellipsis">{e.detail}</span></div>)}
       </>}
-    </View>
-  );
-}
-
-const focusRank = (order: string[], kind: string) => { const i = order.indexOf(kind); return i < 0 ? order.length : i; };
-
-export function Focus() {
-  useStore();
-  useTick();
-  const [index, setIndex] = useState(0);
-  const items = [
-    ...data.inbox.filter((i) => !i.dismissed && !i.read && ['approval', 'question', 'error', 'completed'].includes(i.category)).map((i) => ({ kind: i.category as string, title: i.title, body: i.body, surfaceId: i.surfaceId, item: i as typeof i | undefined })),
-    ...[...agentsApi.agents.values()].filter((a) => a.status === 'Working' || a.status === 'Blocked' || a.status === 'Failed').map((a) => ({ kind: a.status === 'Working' ? 'working' : a.status === 'Blocked' ? 'blocked' : 'error', title: a.name, body: a.task ?? a.error ?? '', surfaceId: a.surfaceId as string | undefined, item: undefined })),
-  ].sort((a, b) => focusRank(data.focusOrder, a.kind) - focusRank(data.focusOrder, b.kind));
-  const at = Math.min(index, Math.max(0, items.length - 1));
-  const item = items[at];
-  const move = (i: number, by: number) => {
-    const next = [...data.focusOrder];
-    [next[i], next[i + by]] = [next[i + by], next[i]];
-    data.focusOrder = next;
-    save('focusOrder');
-  };
-  return (
-    <View title="Focus" actions={<>
-      <Btn disabled={at === 0} onClick={() => setIndex(at - 1)}>Previous</Btn>
-      <span className="muted">{items.length ? `${at + 1} of ${items.length}` : ''}</span>
-      <Btn disabled={at >= items.length - 1} onClick={() => setIndex(at + 1)}>Next</Btn>
-    </>}>
-      {item ? (
-        <div className="focus-card card">
-          <span className={`tag ${item.kind}`}>{item.kind}</span>
-          <h2>{item.title}</h2>
-          <pre className="output">{item.body}</pre>
-          <div className="toolbar">
-            {item.item?.requestId && !item.item.answer && <><Btn primary onClick={() => agentsApi.answer(item.item!, 'allow')}>Approve</Btn><Btn danger onClick={() => agentsApi.answer(item.item!, 'deny')}>Reject</Btn></>}
-            {item.surfaceId && store.ownerOf(item.surfaceId) && <Btn onClick={() => store.selectSurface(item.surfaceId!)}>Open terminal</Btn>}
-            {item.item && <Btn onClick={() => updateInbox(item.item!, { read: true })}>Done</Btn>}
-          </div>
-        </div>
-      ) : <div className="empty">Nothing needs you right now.</div>}
-      <h2>Priority order</h2>
-      {data.focusOrder.map((k, i) => <div className="list-row" key={k}>{i + 1}. {k}<span className="spacer" /><Btn disabled={!i} onClick={() => move(i, -1)}>↑</Btn><Btn disabled={i === data.focusOrder.length - 1} onClick={() => move(i, 1)}>↓</Btn></div>)}
     </View>
   );
 }

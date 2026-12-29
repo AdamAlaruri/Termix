@@ -2,7 +2,7 @@
 import { ReactNode, useEffect, useState } from 'react';
 import { defaultSettings, Settings as S, SshHost, TerminalProfile } from '../../shared/types';
 import { bridge } from '../bridge';
-import { commands } from '../commands';
+import { commands, folderDialog } from '../commands';
 import { data, loadKv, save } from '../data';
 import { chord, keysFor } from '../keys';
 import { uid } from '../layout';
@@ -10,19 +10,19 @@ import * as plugins from '../plugins';
 import * as store from '../store';
 import { emit, state, useStore } from '../store';
 import { svc } from '../svc';
-import { Icon } from '../ui/icons';
+import { Icon, ProviderLogo } from '../ui/icons';
 import { Btn, confirm, report } from './common';
-import { Card, Segmented, Setting, TextInput, Toggle } from './controls';
-import { Avatar, editProfile, envText, parseEnv, setModel } from './Profiles';
+import { Card, Segmented, Select, Setting, TextInput, Toggle } from './controls';
+import { editProfile, envText, parseEnv, setModel } from './Profiles';
 
 const set = (patch: Partial<S>) => store.updateSettings(patch);
 const goto = (view: string) => { state.view = view; emit(false); };
 
 interface Item { section: string; group: string; label: string; description: string; keys: (keyof S)[]; control: () => ReactNode }
 
-const toggle = (key: 'desktopNotifications' | 'reorderOnNotification' | 'resumeAgents' | 'inboxApprovals' | 'persistentSessions' | 'historyEnabled', label: string) =>
+const toggle = (key: 'desktopNotifications' | 'reorderOnNotification' | 'resumeAgents' | 'persistentSessions' | 'historyEnabled', label: string) =>
   () => <Toggle label={label} on={state.settings[key]} change={(v) => set({ [key]: v })} />;
-type NumberKey = 'fontSize' | 'scrollback' | 'historyDays' | 'approvalTimeout' | 'autoSnapshotMinutes' | 'workflowConcurrency' | 'sidebarWidth';
+type NumberKey = 'fontSize' | 'scrollback' | 'historyDays' | 'autoSnapshotMinutes' | 'workflowConcurrency' | 'sidebarWidth';
 const num = (key: NumberKey, label: string, min: number, max: number) =>
   () => <TextInput type="number" aria-label={label} value={String(state.settings[key])} save={(v) => set({ [key]: Math.min(max, Math.max(min, v.trim() === '' ? state.settings[key] : Number(v))) })} />;
 const text = (key: 'fontFamily' | 'externalEditor' | 'searchUrl', label: string, valid: (v: string) => boolean = (v) => !!v.trim()) =>
@@ -37,18 +37,16 @@ const items: Item[] = [
   item('General', 'Tools', 'Browser search URL', '%s is replaced by what you typed in the address bar.', ['searchUrl'], text('searchUrl', 'Browser search URL', (v) => v.includes('%s'))),
 
   item('Appearance', 'Theme', 'Theme', 'Match Windows follows your system setting.', ['theme'], () => <Segmented value={state.settings.theme} change={(theme) => set({ theme })} options={[['dark', 'Dark'], ['light', 'Light'], ['system', 'Match Windows']]} />),
-  item('Appearance', 'Theme', 'Accent color', 'Used for focus, selection and primary buttons.', ['accentColor'], () => <input type="color" aria-label="Accent color" value={state.settings.accentColor} onChange={(e) => set({ accentColor: e.target.value })} />),
+  item('Appearance', 'Theme', 'Accent color', 'Used for focus, selection and primary buttons.', ['accentColor'], () => <AccentPicker />),
   item('Appearance', 'Layout', 'Sidebar width', 'In pixels. You can also drag its edge.', ['sidebarWidth'], num('sidebarWidth', 'Sidebar width', 180, 420)),
 
-  item('Terminal', 'Shell and text', 'Default shell', 'Used for new terminals and workspaces.', ['defaultShell'], () => <select aria-label="Default shell" value={state.settings.defaultShell || state.shells[0]?.id} onChange={(e) => set({ defaultShell: e.target.value })}>{state.shells.map((sh) => <option key={sh.id} value={sh.id}>{sh.name}</option>)}</select>),
+  item('Terminal', 'Shell and text', 'Default shell', 'Used for new terminals and workspaces.', ['defaultShell'], () => <Select label="Default shell" value={state.settings.defaultShell || state.shells[0]?.id || ''} change={(defaultShell) => set({ defaultShell })} options={state.shells.map((sh): [string, string] => [sh.id, sh.name])} />),
   item('Terminal', 'Shell and text', 'Terminal font', 'A font installed on this computer.', ['fontFamily'], text('fontFamily', 'Terminal font')),
   item('Terminal', 'Shell and text', 'Font size', 'Between 8 and 32.', ['fontSize'], num('fontSize', 'Font size', 8, 32)),
   item('Terminal', 'Sessions', 'Scrollback lines', 'How many lines each terminal keeps.', ['scrollback'], num('scrollback', 'Scrollback lines', 100, 100000)),
   flag('Terminal', 'Sessions', 'persistentSessions', 'Keep processes running', 'Terminals opened from now on survive closing the window. They do not survive signing out or restarting Windows.'),
 
-  flag('Agents', 'Claude Code', 'resumeAgents', 'Resume sessions after a restart', 'Needs hooks: run “termix hooks setup” in a Termix terminal.'),
-  flag('Agents', 'Claude Code', 'inboxApprovals', 'Answer permission requests from the inbox', 'Needs hooks.'),
-  item('Agents', 'Claude Code', 'Permission request timeout', 'Seconds before Claude Code asks in the terminal instead.', ['approvalTimeout'], num('approvalTimeout', 'Permission request timeout', 10, 590)),
+  flag('Agents', 'Claude Code', 'resumeAgents', 'Resume sessions after a restart', 'Needs Claude Code to be connected, below.'),
 
   flag('Workspaces', 'Sidebar', 'reorderOnNotification', 'Move notifying workspaces to the top', 'Starred and pinned workspaces stay where they are.'),
   item('Workspaces', 'Snapshots', 'Automatic snapshot interval', 'Minutes between layout checkpoints. 0 turns them off.', ['autoSnapshotMinutes'], num('autoSnapshotMinutes', 'Automatic snapshot interval', 0, 1440)),
@@ -73,11 +71,28 @@ const sections: [string, string, string][] = [
   ['Advanced', 'wrench', 'Configuration file and session control.'],
 ];
 
+/** The navigation, in clusters. */
+const clusters: [string, string[]][] = [
+  ['Personal', ['General', 'Appearance', 'Keyboard Shortcuts']],
+  ['Workspace', ['Terminal', 'Workspaces', 'Workflow']],
+  ['AI', ['Agents', 'AI Models']],
+  ['System', ['Integrations', 'Privacy & Security', 'Advanced']],
+];
+
+const accents = ['#3478f6', '#6b5fd6', '#a14bc4', '#c02d6b', '#d0453c', '#cc5a18', '#35b866', '#27bdbd'];
+const AccentPicker = () => (
+  <div className="swatches" role="radiogroup" aria-label="Accent color">
+    {accents.map((c) => <button type="button" key={c} role="radio" aria-checked={c === state.settings.accentColor} aria-label={c} className={c === state.settings.accentColor ? 'on' : ''} style={{ background: c }} onClick={() => set({ accentColor: c })}>{c === state.settings.accentColor && <Icon name="check" size={12} />}</button>)}
+    <input type="color" aria-label="Custom accent color" title="Custom color" value={state.settings.accentColor} onChange={(e) => set({ accentColor: e.target.value })} />
+  </div>
+);
+
 /** Extra search terms for panels that are not single settings. */
 const panels: [string, string, string][] = [
   ['Terminal', 'Terminal profiles', 'shell executable arguments startup environment'],
   ['AI Models', 'Models', 'claude codex gemini aider model provider'],
   ['Agents', 'Agent profiles', 'instructions tools permissions'],
+  ['Agents', 'Shared memory and terminal messaging', 'amp context connect hooks claude communication'],
   ['Keyboard Shortcuts', 'Keyboard shortcuts', 'keybindings hotkeys keys'],
   ['Integrations', 'SSH hosts', 'remote openssh connect'],
   ['Integrations', 'Plugins', 'extensions'],
@@ -133,11 +148,13 @@ function Shortcuts({ filter }: { filter: string }) {
 }
 
 export function openProfile(p: TerminalProfile) {
+  if (!store.hasFolders()) return folderDialog();
   state.view = 'workspace';
   store.addSurface('terminal', { profileId: p.id, shellId: p.shellId, cwd: p.cwd, startCommand: p.startCommand });
 }
 
 export function openHost(h: SshHost) {
+  if (!store.hasFolders()) return folderDialog();
   state.view = 'workspace';
   const w = store.createWorkspace({ name: h.name, profileId: `ssh:${h.id}` });
   emit();
@@ -156,9 +173,7 @@ function TerminalProfiles() {
           <summary><b>{p.name}</b><span className="spacer" /><Btn onClick={(e) => { e.preventDefault(); openProfile(p); }}>Open</Btn></summary>
           <Row label="Name" value={p.name} save={(v) => change(p, { name: v })} />
           <Setting label="Shell">
-            <select value={p.path !== undefined ? '' : p.shellId} onChange={(e) => change(p, e.target.value ? { shellId: e.target.value, path: undefined } : { shellId: undefined, path: '' })}>
-              {state.shells.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}<option value="">Custom executable</option>
-            </select>
+            <Select label="Shell" value={p.path !== undefined ? '' : p.shellId ?? ''} change={(shellId) => change(p, shellId ? { shellId, path: undefined } : { shellId: undefined, path: '' })} options={[...state.shells.map((x): [string, string] => [x.id, x.name]), ['', 'Custom executable']]} />
           </Setting>
           {p.path !== undefined && <Row label="Executable path" value={p.path} save={(v) => change(p, { path: v })} />}
           <Row label="Arguments" value={p.args ?? ''} save={(v) => change(p, { args: v })} />
@@ -239,8 +254,10 @@ function Models() {
     <Card icon="cpu" title="Models" description="Leave a model empty to use the CLI’s default. API keys go under each profile’s secrets, which are encrypted.">
       {data.profiles.map((p) => (
         <Setting key={p.id} label={p.name} description={p.cli}>
-          <Avatar p={p} size={22} />
-          <TextInput aria-label={`Model for ${p.name}`} placeholder="CLI default" value={p.model ?? ''} save={(v) => { setModel(p, v); emit(false); }} />
+          <span className="provider-slot"><ProviderLogo cli={p.cli} size={18} /></span>
+          {p.cli === 'claude'
+            ? <Select label={`Model for ${p.name}`} value={p.model ?? ''} change={(v) => { setModel(p, v); emit(false); }} options={[['', 'Default'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'], ...(p.model && !['opus', 'sonnet', 'haiku'].includes(p.model) ? [[p.model, p.model] as [string, string]] : [])]} />
+            : <TextInput aria-label={`Model for ${p.name}`} placeholder="CLI default" value={p.model ?? ''} save={(v) => { setModel(p, v); emit(false); }} />}
           <Btn onClick={() => editProfile(p.id)}>Edit</Btn>
         </Setting>
       ))}
@@ -249,11 +266,35 @@ function Models() {
   );
 }
 
+/** Whether terminals can share memory and messages, checked against this computer. */
+function SharedContext() {
+  const [status, setStatus] = useState<{ hooks: boolean; cli: boolean }>();
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { svc<{ hooks: boolean; cli: boolean }>('memoryStatus').then(setStatus, report); }, []);
+  const connect = () => confirm('Connect Claude Code?', 'Termix adds its hooks to your Claude Code settings (~/.claude/settings.json). Claude Code in a Termix terminal then receives project memory and messages on its own.', () => {
+    setBusy(true);
+    svc<boolean>('connectHooks').then((hooks) => setStatus((s) => s && { ...s, hooks }), report).finally(() => setBusy(false));
+  });
+  const link = (ok: boolean | undefined, yes: string, no: string) =>
+    <span className={`link-state ${ok === undefined ? '' : ok ? 'ok' : 'off'}`}><i />{ok === undefined ? 'Checking…' : ok ? yes : no}</span>;
+  return (
+    <Card icon="plug" title="Shared memory and terminal messaging" description="Built into Termix. Project, session and terminal memory stay in Termix’s own database on this computer.">
+      <Setting label="Project memory" description="Decisions, conventions and discoveries, kept apart per project, session and terminal.">{link(status && true, 'Ready', '')}</Setting>
+      <Setting label="Terminal communication" description="Agents use the termix command to message each other and hand over tasks.">{link(status?.cli, 'Connected', 'termix command not found beside the app')}</Setting>
+      <Setting label="Claude Code" description="With hooks, an agent is given the shared context and new messages without being asked.">
+        {link(status?.hooks, 'Connected', 'Not connected')}
+        {status && !status.hooks && <Btn primary disabled={busy || !status.cli} onClick={connect}>Connect</Btn>}
+      </Setting>
+      <div className="panel-actions"><Btn disabled={!store.hasFolders()} onClick={() => goto('map')}>Open Project Workflow</Btn></div>
+    </Card>
+  );
+}
+
 function extra(section: string, filter: string): ReactNode {
   switch (section) {
     case 'Terminal': return <TerminalProfiles />;
     case 'AI Models': return <Models />;
-    case 'Agents': return <Card icon="bot" title="Agent profiles" description="Identity, model, capabilities and instructions for each agent."><div className="panel-actions"><Btn onClick={() => goto('profiles')}>Manage agent profiles</Btn></div></Card>;
+    case 'Agents': return <><SharedContext /><Card icon="bot" title="Agent profiles" description="Identity, model, capabilities and instructions for each agent."><div className="panel-actions"><Btn onClick={() => goto('profiles')}>Manage agent profiles</Btn></div></Card></>;
     case 'Keyboard Shortcuts': return <Shortcuts filter={filter} />;
     case 'Integrations': return <><Hosts /><Plugins /><Sync /></>;
     case 'Advanced': return (
@@ -294,19 +335,25 @@ export function SettingsView() {
     <div className="view">
       <div className="settings-layout">
         <nav className="settings-nav">
+          {!store.hasFolders() && <button type="button" className="settings-back" onClick={() => { state.view = 'workspace'; emit(false); }}><Icon name="back" size={15} />Back</button>}
           <label className="settings-search">
             <Icon name="search" size={14} />
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search settings" aria-label="Search settings" spellCheck={false} />
           </label>
-          {sections.map(([name, glyph]) => (
-            <button key={name} className={!filter && name === current ? 'on' : ''} onClick={() => { current = name; setQuery(''); emit(false); }}>
-              <Icon name={glyph} size={15} />{name}
-            </button>
+          {clusters.map(([cluster, names]) => (
+            <div className="nav-group" key={cluster}>
+              <span className="nav-label">{cluster}</span>
+              {names.map((name) => (
+                <button key={name} className={!filter && name === current ? 'on' : ''} aria-current={!filter && name === current ? 'page' : undefined} onClick={() => { current = name; setQuery(''); emit(false); }}>
+                  <Icon name={name === 'Agents' ? 'bot' : sections.find((s) => s[0] === name)![1]} size={15} />{name}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
         <div className="settings-body" key={filter ? 'search' : current}>
           <div className="settings-head">
-            {!filter && <span className="card-icon"><Icon name={icon} size={17} /></span>}
+            <span className="page-icon"><Icon name={filter ? 'search' : icon} size={20} /></span>
             <div>
               <h1>{filter ? `Results for “${query.trim()}”` : current}</h1>
               <p>{filter ? 'Across every category.' : about}</p>

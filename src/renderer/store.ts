@@ -6,7 +6,6 @@ import {
   SurfaceMeta, Workspace, WorkspaceState,
 } from '../shared/types';
 import { bridge } from './bridge';
-import { addInbox } from './data';
 import type { NoteCategory } from '../shared/types';
 import * as layout from './layout';
 import { uid } from './layout';
@@ -42,6 +41,8 @@ export const state = {
   windowFocused: true,
   overlay: null as null | 'palette' | 'switcher' | 'search' | 'notifications',
   menu: null as null | { x: number; y: number; items: MenuItem[] },
+  /** The folder dialog: creating when it has no id, customizing otherwise. */
+  folder: null as null | { id?: string },
   prompt: null as null | { title: string; value?: string; detail?: string; ok: (value: string) => void },
   find: null as null | string,
   flash: {} as Record<string, number>,
@@ -160,7 +161,7 @@ export function init(boot: Boot) {
   }
   // Processes that are running but not in the saved layout (for example after a crash) get their own session.
   const orphans = boot.alive.filter((id) => !ownerOf(id) && !state.archived.some((w) => w.surfaces[id]));
-  if (orphans.length) {
+  if (orphans.length && state.workspaces.length) {
     const surfaces = Object.fromEntries(orphans.map((id) => [id, { id, kind: 'terminal' as const, title: '' }]));
     const pane: PaneNode = { type: 'pane', id: uid(), surfaces: orphans, active: orphans[0] };
     const id = uid();
@@ -169,7 +170,7 @@ export function init(boot: Boot) {
   }
   if (boot.notice) state.prompt = { title: 'Workspace recovered', detail: boot.notice, ok: () => {} };
   const view = active()?.view;
-  if (view) state.view = view;
+  if (view && sectionOf(view)) state.view = view;
   state.ready = true;
   emit();
 }
@@ -178,7 +179,9 @@ export function init(boot: Boot) {
 
 export const active = () => state.workspaces.find((w) => w.id === state.activeWorkspace) ?? state.workspaces[0];
 export const project = (id: string) => state.projects.find((p) => p.id === id);
-export const activeProject = () => project(active().projectId)!;
+export const activeProject = () => project(active()?.projectId ?? '')!;
+/** False until the user has a project folder; most of the interface needs one. */
+export const hasFolders = () => state.workspaces.length > 0;
 export const sessionsOf = (projectId: string) => state.workspaces.filter((w) => w.projectId === projectId);
 export const workspace = (id: string) => state.workspaces.find((w) => w.id === id);
 export const ownerOf = (surfaceId: string) => state.workspaces.find((w) => w.surfaces[surfaceId]);
@@ -191,14 +194,14 @@ export function shortPath(p?: string) {
   if (!p) return '';
   const home = state.home.toLowerCase();
   if (!home || !(p.toLowerCase() === home || p.toLowerCase().startsWith(`${home}\\`))) return p;
-  return p.slice(state.home.length + 1) || 'Home';
+  return `~${p.slice(state.home.length)}`;
 }
 
 /** The last part of a path, used as a project's name. */
 export function folderName(p?: string) {
   if (!p) return '';
   const trimmed = p.replace(/[\\/]+$/, '');
-  if (trimmed === '~' || trimmed.toLowerCase() === state.home.toLowerCase()) return 'Home';
+  if (trimmed === '~') return '~';
   return trimmed.split(/[\\/]/).pop() || p;
 }
 
@@ -226,7 +229,8 @@ function makeSurface(kind: SurfaceKind, init: Partial<Surface>): Surface {
 
 export function createWorkspace(opts: { name?: string; cwd?: string; shellId?: string; select?: boolean; profileId?: string; projectId?: string }): Workspace {
   const current = state.workspaces.length ? focusedSurface() : undefined;
-  const owner = project(opts.projectId ?? active().projectId)!;
+  const owner = project(opts.projectId ?? active()?.projectId ?? '');
+  if (!owner) throw new Error('Create a project folder first');
   const cwd = opts.cwd ?? (opts.projectId ? owner.dir : current?.cwd) ?? state.home;
   const shellId = opts.shellId ?? (state.settings.defaultShell || state.shells[0]?.id);
   const surface = makeSurface('terminal', { cwd, shellId, profileId: opts.profileId });
@@ -253,7 +257,8 @@ export function selectWorkspace(id: string, view?: string) {
   // Each session comes back on the panel it was left on.
   if (state.workspaces.some((x) => x.id === state.activeWorkspace)) active().view = state.view;
   state.activeWorkspace = id;
-  state.view = view ?? w.view ?? 'workspace';
+  const next = view ?? w.view ?? 'workspace';
+  state.view = sectionOf(next) ? next : 'workspace';
   state.find = null;
   state.menu = null;
   markSeen();
@@ -473,10 +478,10 @@ export function patchSurface(surfaceId: string, patch: Partial<Surface>) {
 
 const isWatched = (surfaceId: string) => {
   const w = active();
-  return state.windowFocused && !!w && focusedSurface(w)?.id === surfaceId;
+  return state.windowFocused && !!w && focusedSurface(w).id === surfaceId;
 };
 
-export function notify(surfaceId: string, body: string, title?: string, category: NoteCategory = 'info', inbox = true) {
+export function notify(surfaceId: string, body: string, title?: string, category: NoteCategory = 'info') {
   const w = ownerOf(surfaceId);
   if (!w) return;
   const heading = title || workspaceTitle(w);
@@ -484,16 +489,22 @@ export function notify(surfaceId: string, body: string, title?: string, category
   state.notifications.unshift({ id: uid(), workspaceId: w.id, surfaceId, title: heading, body, time: Date.now(), read });
   state.notifications.length = Math.min(state.notifications.length, 200);
   state.flash[surfaceId] = Date.now();
-  if (inbox) addInbox({ category, title: heading, body, workspaceId: w.id, surfaceId, read });
   if (!read && state.settings.reorderOnNotification && !w.pinned && !w.starred && sessionsOf(w.projectId)[0] !== w) moveWorkspace(w.id, 0);
   if (!read && state.settings.desktopNotifications) bridge.send('notify', { title: heading, body, workspaceId: w.id, surfaceId });
+  emit();
+}
+
+/** A notification that belongs to no terminal. */
+export function announce(title: string, body: string) {
+  state.notifications.unshift({ id: uid(), workspaceId: '', surfaceId: '', title, body, time: Date.now(), read: false });
+  state.notifications.length = Math.min(state.notifications.length, 200);
   emit();
 }
 
 /** The surface the user is looking at has no unread notifications. */
 export function markSeen() {
   if (!state.windowFocused || !state.workspaces.length) return;
-  const id = focusedSurface()?.id;
+  const id = focusedSurface().id;
   for (const n of state.notifications) if (n.surfaceId === id) n.read = true;
 }
 

@@ -1,9 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Window, renderer channels, the CLI pipe and process metadata.
 mod browser;
+mod code;
 mod db;
+mod flow;
 mod log;
 mod map;
+mod memory;
 mod pty;
 mod services;
 mod store;
@@ -151,7 +154,13 @@ async fn serve_cli(app: Arc<App>) {
                 let reply = match serde_json::from_str::<Value>(&line) {
                     Err(_) => json!({"error": "invalid JSON"}),
                     Ok(q) if s(&q["token"]) != app.token => json!({"error": "bad token"}),
+                    // Shared memory and messages are answered here; the window only hears that something changed.
+                    Ok(q) if services::is_shared(&q["method"]) => match services::shared(&app, &s(&q["method"]), &q["params"]) {
+                        Ok(v) => json!({"result": v}),
+                        Err(e) => json!({"error": e}),
+                    },
                     Ok(q) => {
+                        let context = if q["method"] == "claude-hook" { services::hook_context(&app, &q["params"]) } else { None };
                         let id = services::random_hex(16);
                         let (tx, rx) = oneshot::channel();
                         app.pending.lock().unwrap().insert(id.clone(), tx);
@@ -160,7 +169,8 @@ async fn serve_cli(app: Arc<App>) {
                         (app.emit)("api", vec![id.clone().into(), q["method"].clone(), if q["params"].is_null() { json!({}) } else { q["params"].clone() }]);
                         let r = tokio::time::timeout(Duration::from_secs(if hook { 600 } else { 8 }), rx).await;
                         app.pending.lock().unwrap().remove(&id);
-                        r.ok().and_then(Result::ok).unwrap_or_else(|| json!({"error": "timeout"}))
+                        let reply = r.ok().and_then(Result::ok).unwrap_or_else(|| json!({"error": "timeout"}));
+                        match context { Some(context) if reply["result"].is_null() => json!({"result": context}), _ => reply }
                     }
                 };
                 if write.write_all(format!("{reply}\n").as_bytes()).await.is_err() { break; }
@@ -333,7 +343,8 @@ fn main() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|handle, _, _| { if let Some(w) = handle.get_window("main") { let _ = w.unminimize(); let _ = w.set_focus(); } }));
     }
     builder
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        // The app draws its own title bar: never restore a saved Windows one on top of it.
+        .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(tauri_plugin_window_state::StateFlags::all() - tauri_plugin_window_state::StateFlags::DECORATIONS).build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| setup(app.handle()))

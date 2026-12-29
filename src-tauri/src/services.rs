@@ -10,7 +10,6 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::UNIX_EPOCH;
 use tauri::Manager as _;
-use tauri_plugin_dialog::DialogExt;
 use windows_sys::Win32::Security::Cryptography as crypt;
 
 type R = Result<Value, String>;
@@ -75,7 +74,7 @@ pub fn spawn_profile(app: &App, o: &Value) -> R {
     Ok(saved)
 }
 
-const DEFAULTS: &str = r##"{"theme":"dark","fontFamily":"'Cascadia Mono', 'JetBrains Mono', Consolas, monospace","fontSize":13,"defaultShell":"","scrollback":10000,"desktopNotifications":true,"resumeAgents":true,"reorderOnNotification":false,"sidebarWidth":220,"accentColor":"#3478f6","persistentSessions":true,"historyEnabled":true,"historyDays":30,"searchUrl":"https://duckduckgo.com/?q=%s","inboxApprovals":false,"approvalTimeout":60,"autoSnapshotMinutes":15,"workflowConcurrency":3,"externalEditor":"code","keybindings":{}}"##;
+const DEFAULTS: &str = r##"{"theme":"dark","fontFamily":"'Cascadia Mono', 'JetBrains Mono', Consolas, monospace","fontSize":13,"defaultShell":"","scrollback":10000,"desktopNotifications":true,"resumeAgents":true,"reorderOnNotification":false,"sidebarWidth":220,"accentColor":"#3478f6","persistentSessions":true,"historyEnabled":true,"historyDays":30,"searchUrl":"https://duckduckgo.com/?q=%s","autoSnapshotMinutes":15,"workflowConcurrency":3,"externalEditor":"code","keybindings":{}}"##;
 
 pub fn write_atomic(file: &Path, data: &str) {
     let tmp = file.with_extension("tmp");
@@ -305,27 +304,73 @@ pub fn svc(app: &App, handle: &tauri::AppHandle, method: &str, a: &[Value]) -> R
             // Maps of deleted projects and sessions have no owner any more.
             let now = app.store.snapshot();
             for id in gone.sessions.iter().map(|s| &s.id).filter(|id| !now.sessions.iter().any(|s| &s.id == *id)) { crate::map::remove(&app.dir, id); }
+            for id in gone.projects.iter().map(|p| &p.id).filter(|id| !now.projects.iter().any(|p| &p.id == *id)) {
+                db().run("DELETE FROM memory WHERE project=?", &[id.clone().into()]);
+                db().run("DELETE FROM messages WHERE project=?", &[id.clone().into()]);
+            }
             for id in gone.projects.iter().map(|p| &p.id).filter(|id| !now.projects.iter().any(|p| &p.id == *id)) { crate::map::remove(&app.dir, id); }
             Ok(next)
+        }
+        "memoryList" => Ok(crate::memory::list(&db(), text(0), text(1)).into()),
+        "memoryAdd" => {
+            // project, scope, kind, text, and the session or terminal it belongs to.
+            let at = crate::memory::Place { project: text(0).into(), session: text(4).into(), surface: text(4).into() };
+            let id = crate::memory::add(&db(), &at, text(1), text(2), text(3), "you")?;
+            changed(app, text(0));
+            Ok(id.into())
+        }
+        "memoryRemove" => { crate::memory::remove(&db(), text(0), text(1)); changed(app, text(0)); none }
+        "messages" => Ok(crate::memory::recent(&db(), text(0), 100).into()),
+        "messageSend" => {
+            // project, target, type, text
+            let state = app.store.snapshot();
+            let at = crate::memory::Place { project: text(0).into(), session: String::new(), surface: "you".into() };
+            let id = crate::memory::send(&db(), &state, &at, text(1), text(2), text(3), "")?;
+            changed(app, text(0));
+            Ok(id.into())
+        }
+        "flow" => Ok(serde_json::to_value(crate::flow::load(&db(), text(0))).unwrap_or_default()),
+        "flowAdjust" => {
+            // project, then the same words as `termix flow`; claim takes the terminal last.
+            let words: Vec<&str> = a.get(1).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+            let surface = words.get(2).copied().filter(|_| words.first() == Some(&"claim")).unwrap_or_default();
+            // `plan` takes its JSON where the CLI would read stdin.
+            let data = words.get(1).copied().filter(|_| words.first() == Some(&"plan")).unwrap_or_default();
+            crate::flow::command(&db(), text(0), surface, &words, data)?;
+            changed(app, text(0));
+            none
+        }
+        "memoryStatus" => Ok(json!({"hooks": hooks_connected(), "cli": std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("termix.exe").is_file())).unwrap_or(false)})),
+        "connectHooks" => {
+            let exe = std::env::current_exe().map_err(e)?.with_file_name("termix.exe");
+            let out = Command::new(exe).args(["hooks", "setup"]).creation_flags(NO_WINDOW).output().map_err(e)?;
+            if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).trim().to_string()); }
+            Ok(hooks_connected().into())
         }
         "mapGet" => map_get(app, text(0), arg(1) == true),
         "mapEdit" => {
             let change: crate::map::Edit = serde_json::from_value(arg(1)).map_err(|x| format!("invalid edit: {x}"))?;
+            let accepted = matches!(change, crate::map::Edit::Accept);
             let _files = app.map_files.lock().unwrap_or_else(|p| p.into_inner());
             let mut map = crate::map::load(&app.dir, text(0));
             crate::map::edit(&mut map, change)?;
             crate::map::save(&app.dir, text(0), &map)?;
+            if accepted { drop(_files); return map_get(app, text(0), true); }
             Ok(map_reply(app, text(0), &map))
         }
         "mapAi" => map_ai(app, text(0)),
+        // The orchestrator's planning step: read-only, and only inside a project folder.
+        "askClaude" => {
+            if !app.store.snapshot().projects.iter().any(|p| p.dir == text(0)) { return Err("That is not a project folder".into()); }
+            if text(1).len() > 60_000 { return Err("The request is too long".into()); }
+            crate::map::run_claude(text(0), text(1).into()).map(Value::String)
+        }
         "mapImport" => {
             // An agent working in a terminal may hand in what it has learned.
             let layer = crate::map::parse_reply(text(1))?;
             let _files = app.map_files.lock().unwrap_or_else(|p| p.into_inner());
             let mut map = crate::map::load(&app.dir, text(0));
-            map.ai = Some(layer);
-            map.ai_at = now();
-            map.fingerprint.clear();
+            take_layer(&mut map, layer);
             crate::map::save(&app.dir, text(0), &map)?;
             drop(_files);
             map_get(app, text(0), true)
@@ -334,8 +379,6 @@ pub fn svc(app: &App, handle: &tauri::AppHandle, method: &str, a: &[Value]) -> R
         "log" => { crate::log::error("ui", json!({"where": text(0), "message": text(1).chars().take(2000).collect::<String>()})); none }
         "event" => { db().add_event(&arg(0)); none }
         "events" => Ok(db().rows("SELECT * FROM events ORDER BY time DESC, id DESC LIMIT ?", &[a.first().and_then(Value::as_i64).unwrap_or(500).into()])),
-        "inboxPut" => { let i = arg(0); db().run("INSERT OR REPLACE INTO inbox(id, time, data) VALUES(?,?,?)", &[i["id"].clone(), i["time"].clone(), i.to_string().into()]); none }
-        "inbox" => Ok(db().rows("SELECT data FROM inbox ORDER BY time DESC LIMIT 500", &[]).as_array().unwrap().iter().filter_map(|r| serde_json::from_str::<Value>(s(&r["data"])).ok()).collect()),
         "historyCommand" => { db().command(text(0), text(1)); none }
         "historyDescribe" => { db().describe(text(0), arg(1)); none }
         "search" => Ok(db().search(&arg(0))),
@@ -384,6 +427,11 @@ pub fn svc(app: &App, handle: &tauri::AppHandle, method: &str, a: &[Value]) -> R
         "gitStatus" => git_status(text(0)),
         "git" => git_run(text(0), text(1), text(2)).map(Value::from),
         "workflowStart" => app.workflows.start(arg(0), text(1).into()),
+        "codeIndex" => {
+            let dir = app.store.snapshot().projects.iter().find(|p| p.id == text(0)).map(|p| p.dir.clone()).ok_or("No such project")?;
+            crate::code::index(&dir)
+        }
+        "codeEdits" => { let state = app.store.snapshot(); Ok(Value::Array(crate::memory::edits(&db(), &state, text(0)))) }
         "workflowRuns" => Ok(app.workflows.list()),
         "workflowPause" => { app.workflows.pause(text(0)); none }
         "workflowResume" => { app.workflows.resume(text(0)); none }
@@ -407,14 +455,6 @@ pub fn svc(app: &App, handle: &tauri::AppHandle, method: &str, a: &[Value]) -> R
         "appStats" => Ok(app_stats()),
         "systemStats" => Ok(system_stats()),
         "systemStatsStop" => { stop_system_stats(); none }
-        "exportJson" => {
-            let file = handle.dialog().file().set_file_name(text(0)).add_filter("JSON", &["json"]).blocking_save_file();
-            match file { Some(f) => { fs::write(f.to_string(), serde_json::to_string_pretty(&arg(1)).map_err(e)?).map_err(e)?; Ok(true.into()) } None => Ok(false.into()) }
-        }
-        "importJson" => match handle.dialog().file().add_filter("JSON", &["json"]).blocking_pick_file() {
-            Some(f) => serde_json::from_str(&fs::read_to_string(f.to_string()).map_err(e)?).map_err(e),
-            None => none,
-        },
         "plugins" => Ok(plugins(&app.dir)),
         "pluginsFolder" => open::that(app.dir.join("plugins")).map(|_| Value::Null).map_err(e),
         "syncPush" => {
@@ -449,6 +489,7 @@ pub fn svc(app: &App, handle: &tauri::AppHandle, method: &str, a: &[Value]) -> R
 fn map_reply(app: &App, owner: &str, map: &crate::map::Map) -> Value {
     let mut v = serde_json::to_value(map).unwrap_or_default();
     if let Some(o) = v.as_object_mut() { o.remove("ai"); }
+    if let Some(p) = v["proposal"].as_object_mut() { p.remove("layer"); }
     v["busy"] = app.mapping.lock().unwrap().contains(owner).into();
     v
 }
@@ -463,7 +504,35 @@ fn map_owner(app: &App, owner: &str) -> Result<(crate::store::Project, Option<cr
 }
 
 fn map_scan(app: &App, project: &crate::store::Project, session: Option<&crate::store::Session>) -> Result<(crate::map::Generated, String), String> {
-    let Some(session) = session else { return crate::map::scan_project(project) };
+    let Some(session) = session else {
+        let (mut scan, code) = crate::map::scan_project(project)?;
+        let state = app.store.snapshot();
+        let agents = app.agents.lock().unwrap().clone();
+        let sessions: Vec<_> = state.sessions.iter().filter(|s| s.project_id == project.id && !s.archived).map(|s| {
+            let mut surfaces = vec![];
+            crate::map::surfaces_in_order(&s.root, &mut surfaces);
+            let working = surfaces.iter().filter(|id| agents.contains_key(*id)).count();
+            crate::map::Work {
+                id: s.id.clone(),
+                name: s.name.clone().unwrap_or_else(|| s.cwd.rsplit(['/', '\\']).next().unwrap_or("Session").to_string()),
+                detail: if working > 0 { format!("Claude Code or another agent in {working} terminal{}", if working == 1 { "" } else { "s" }) } else { format!("{} surfaces", surfaces.len()) },
+                active: working > 0,
+            }
+        }).collect();
+        let inside = |cwd: &str| cwd.replace('\\', "/").to_lowercase().starts_with(&project.dir.replace('\\', "/").to_lowercase());
+        let mut seen = std::collections::HashSet::new();
+        let flows: Vec<_> = app.workflows.list().as_array().into_iter().flatten()
+            .filter(|r| inside(r["cwd"].as_str().unwrap_or_default()) && seen.insert(r["workflowId"].as_str().unwrap_or_default().to_string()))
+            .take(8)
+            .map(|r| {
+                let tasks = r["tasks"].as_object().map(|t| (t.values().filter(|t| t["status"] == "succeeded").count(), t.len())).unwrap_or_default();
+                let status = r["status"].as_str().unwrap_or_default();
+                crate::map::Work { id: r["workflowId"].as_str().unwrap_or_default().into(), name: r["name"].as_str().unwrap_or("Workflow").into(), detail: format!("{status} · {}/{} tasks", tasks.0, tasks.1), active: status == "running" }
+            }).collect();
+        crate::map::add_work(&mut scan, &project.dir, &sessions, &flows);
+        let print = format!("{code}:{}", serde_json::to_string(&scan.nodes.iter().filter(|n| n.id.starts_with("s:") || n.id.starts_with("w:") || n.id.starts_with("m:")).map(|n| (&n.id, &n.label, &n.detail, &n.status)).collect::<Vec<_>>()).unwrap_or_default());
+        return Ok((scan, print));
+    };
     let mut whole = crate::map::load(&app.dir, &project.id);
     if whole.nodes.is_empty() { crate::map::merge(&mut whole, &crate::map::scan_project(project)?.0); }
     let agents = app.agents.lock().unwrap().clone();
@@ -482,9 +551,20 @@ fn map_get(app: &App, owner: &str, force: bool) -> R {
         map.fingerprint = print.clone();
         crate::map::save(&app.dir, owner, &map)?;
     }
+    if session.is_none() {
+        // Maps used to exist per session too. Their hand-written parts move here, once.
+        let olds: Vec<_> = app.store.snapshot().sessions.iter().filter(|s| s.project_id == project.id)
+            .map(|s| (s.id.clone(), crate::map::load(&app.dir, &s.id))).filter(|(_, m)| !m.nodes.is_empty()).collect();
+        if !olds.is_empty() {
+            for (_, old) in &olds { crate::map::absorb(&mut map, old); }
+            crate::map::save(&app.dir, owner, &map)?;
+            for (id, _) in &olds { crate::map::remove(&app.dir, id); }
+        }
+    }
     let mut reply = map_reply(app, owner, &map);
-    // Automatic refresh by Claude: only where switched on, after a real change, at most every ten minutes.
-    reply["aiDue"] = (project.ai_maps && map.ai_fingerprint != print && now() - map.ai_at > 600_000).into();
+    // Automatic documentation by Claude: unless switched off, after a real change, at most every ten minutes.
+    // Only the code counts here: a session opening is no reason to read the project again.
+    reply["aiDue"] = (project.auto_docs && map.proposal.is_none() && code_print(&map.ai_fingerprint) != code_print(&print) && now() - map.ai_at > 600_000).into();
     Ok(reply)
 }
 
@@ -497,7 +577,9 @@ fn map_ai(app: &App, owner: &str) -> R {
         if !busy.is_empty() { return Err("Claude is already updating a map".into()); }
         busy.insert(owner.into());
     }
+    let layer = crate::map::load(&app.dir, owner).ai;
     let outcome = map_scan(app, &project, session.as_ref()).and_then(|(scan, print)| {
+        let scan = crate::map::compose(scan, layer.as_ref());
         let purpose = match &session {
             None => format!("This is the map of the whole project \"{}\": its architecture, important files, dependencies and active work.", project.name),
             Some(s) => format!("This is the map of the working session \"{}\" in project \"{}\": what each terminal and agent is responsible for and the parts of the code involved.", s.name.clone().unwrap_or_else(|| "Session".into()), project.name),
@@ -512,7 +594,7 @@ fn map_ai(app: &App, owner: &str) -> R {
             map.ai_at = now();
             map.ai_fingerprint = print;
             match answer {
-                Ok(layer) => { map.ai = Some(layer); map.ai_error.clear(); map.fingerprint.clear(); }
+                Ok(layer) => { map.ai_error.clear(); take_layer(&mut map, layer); }
                 Err(e) => { crate::log::warn("map.ai_failed", json!({"owner": owner, "error": e})); map.ai_error = e; }
             }
             crate::map::save(&app.dir, owner, &map)
@@ -521,6 +603,189 @@ fn map_ai(app: &App, owner: &str) -> R {
     app.mapping.lock().unwrap().remove(owner);
     result?;
     map_get(app, owner, false)
+}
+
+fn code_print(print: &str) -> &str { print.split(':').next().unwrap_or_default() }
+
+/// The first map is applied as it comes; later ones wait for review.
+fn take_layer(map: &mut crate::map::Map, layer: crate::map::Generated) {
+    if map.ai.is_none() {
+        crate::map::record(map, "claude", format!("First map by Claude: {} parts", layer.nodes.len()));
+        map.ai = Some(layer);
+        map.ai_at = now();
+        map.fingerprint.clear();
+    } else {
+        map.ai_at = now();
+        if let Some(p) = crate::map::propose(map, layer) {
+            // Documentation applies itself; notes people or agents left are kept by the merge.
+            crate::map::record(map, "claude", format!("Updated the documentation: {}", p.changes.join("; ")));
+            map.ai = Some(p.layer);
+            map.fingerprint.clear();
+        }
+    }
+}
+
+// ---- shared project memory and terminal messages ----
+
+pub fn is_shared(method: &Value) -> bool { matches!(s(method), "memory" | "msg" | "peers" | "brief" | "code" | "flow") }
+
+fn changed(app: &App, project: &str) { (app.emit)("memory", vec![project.into()]); }
+
+/// What one file (or the whole project) holds, for an agent that asks.
+fn code_report(db: &crate::db::Db, state: &crate::store::State, project: &str, path: &str) -> Result<String, String> {
+    let dir = state.projects.iter().find(|p| p.id == project).map(|p| p.dir.clone()).ok_or("No such project")?;
+    let index = crate::code::index(&dir)?;
+    let files = index["files"].as_array().cloned().unwrap_or_default();
+    let path = path.replace('\\', "/");
+    let path = path.trim_start_matches("./");
+    let list = |v: Vec<String>| if v.is_empty() { "none".into() } else { v.join(", ") };
+    let Some(f) = files.iter().find(|f| s(&f["path"]) == path) else {
+        let found: Vec<String> = files.iter().filter(|f| s(&f["path"]).contains(path)).take(200).map(|f| format!("{}  ({} lines)", s(&f["path"]), f["lines"])).collect();
+        return Ok(if found.is_empty() { "No file matches.".into() } else { found.join("\n") });
+    };
+    let used: Vec<String> = files.iter().filter(|o| o["imports"].as_array().is_some_and(|i| i.iter().any(|x| s(x) == path))).map(|o| s(&o["path"]).to_string()).collect();
+    let notes: Vec<String> = crate::memory::list(db, project, path).iter().map(|r| format!("- ({}) {}", s(&r["kind"]), s(&r["text"]))).collect();
+    let edits: Vec<String> = crate::memory::edits(db, state, project).iter().filter(|e| s(&e["path"]) == path).take(5).map(|e| s(&e["who"]).to_string()).collect();
+    Ok(format!("{path} ({} lines)\ndeclares: {}\nimports: {}\nimported by: {}\nrecently changed by: {}\n{}", f["lines"],
+        list(f["symbols"].as_array().into_iter().flatten().map(|x| format!("{} {}", s(&x["kind"]), s(&x["name"]))).collect()),
+        list(f["imports"].as_array().into_iter().flatten().map(|x| s(x).to_string()).collect()), list(used), list(edits), notes.join("\n")))
+}
+
+/// The `termix memory|msg|peers|brief|code` commands.
+pub fn shared(app: &App, method: &str, p: &Value) -> R {
+    use crate::memory;
+    let state = app.store.snapshot();
+    let at = memory::place(&state, s(&p["surface"]), s(&p["workspace"]))?;
+    let words: Vec<&str> = p["words"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let sub = words.first().copied().unwrap_or_default();
+    let rest = words.get(1..).unwrap_or_default().join(" ");
+    let json_out = !p["json"].is_null();
+    let agents = app.agents.lock().unwrap().clone();
+    let db = app.db.lock().unwrap();
+    let author = agents.get(&at.surface).cloned().unwrap_or_else(|| "terminal".into());
+    let lines = |v: Vec<String>, empty: &str| if v.is_empty() { empty.to_string() } else { v.join("\n") };
+    let row = |r: &Value| format!("[{}] {} {}: {}", s(&r["id"]), s(&r["scope"]), s(&r["kind"]), s(&r["text"]));
+    let mut wrote = false;
+    let out: Value = match (method, sub) {
+        ("flow", _) => {
+            let (out, changed) = crate::flow::command(&db, &at.project, &at.surface, &words, s(&p["data"]))?;
+            wrote = changed;
+            out
+        }
+        ("code", _) => code_report(&db, &state, &at.project, sub)?.into(),
+        ("brief", _) => memory::brief(&db, &state, &at, &agents).into(),
+        ("peers", _) => {
+            let list = memory::peers(&db, &state, &at, &agents);
+            if json_out { list.into() } else {
+                lines(list.iter().map(|x| format!("{}  {}{}{}{}", s(&x["id"]), s(&x["name"]), x["agent"].as_str().map_or(String::new(), |a| format!("  [{a}]")),
+                    if s(&x["task"]).is_empty() { String::new() } else { format!("\n    task: {}", s(&x["task"])) },
+                    if s(&x["activity"]).is_empty() { String::new() } else { format!("\n    last report: {}", s(&x["activity"])) })).collect(), "No other terminals in this project.").into()
+            }
+        }
+        ("memory", "add") => { wrote = true; memory::add(&db, &at, s(&p["scope"]), s(&p["kind"]), &rest, &author)?.into() }
+        ("memory", "remove") => { wrote = true; memory::remove(&db, &at.project, &rest); Value::Null }
+        ("memory", "" | "list" | "search") => {
+            let found = memory::list(&db, &at.project, &rest);
+            // Other sessions' and terminals' own notes are searchable but not listed unprompted.
+            let found: Vec<Value> = found.into_iter().filter(|r| sub == "search" || r["scope"] == "project" || r["owner"] == at.session.as_str() || r["owner"] == at.surface.as_str()).collect();
+            if json_out { found.into() } else { lines(found.iter().map(row).collect(), "Nothing remembered yet.").into() }
+        }
+        ("msg", "send") => {
+            wrote = true;
+            let to = s(&p["to"]);
+            if to.is_empty() { return Err("say who it is for: --to ID, --to all or --to session:NAME".into()); }
+            memory::send(&db, &state, &at, to, s(&p["type"]), &rest, "")?.into()
+        }
+        ("msg", "" | "inbox") => {
+            let new = memory::inbox(&db, &at, false);
+            memory::mark_read(&db, &at, &new);
+            wrote = !new.is_empty();
+            if json_out { new.into() } else { lines(new.iter().map(|m| memory::describe(&state, m)).collect(), "No messages.").into() }
+        }
+        ("msg", "done") => {
+            wrote = true;
+            let id = words.get(1).ok_or("say which message: termix msg done ID [result]")?;
+            memory::done(&db, &state, &at, id, &words.get(2..).unwrap_or_default().join(" "))?;
+            Value::Null
+        }
+        _ => return Err("unknown command; see termix help".into()),
+    };
+    drop(db);
+    if wrote { changed(app, &at.project); }
+    Ok(out)
+}
+
+/// What Claude Code is told through its own hooks, and what Termix notes down from them.
+pub fn hook_context(app: &App, p: &Value) -> Option<Value> {
+    use crate::memory;
+    let event = &p["event"];
+    let kind = s(&event["hook_event_name"]);
+    let state = app.store.snapshot();
+    let at = memory::place(&state, s(&p["surface"]), s(&p["workspace"])).ok()?;
+    let agents = app.agents.lock().unwrap().clone();
+    let db = app.db.lock().unwrap();
+    let note = |scope_kind: &str, text: &str| {
+        let short: String = text.chars().take(400).collect();
+        if !short.trim().is_empty() { let _ = memory::add(&db, &at, "terminal", scope_kind, &short, "Claude Code"); }
+    };
+    // The map follows what agents really do, whether or not they report it.
+    let mut flow = crate::flow::load(&db, &at.project);
+    let before = serde_json::to_value(&flow).unwrap_or_default();
+    let tool = s(&event["tool_name"]);
+    let call = s(&event["tool_use_id"]);
+    match kind {
+        "SessionStart" => { flow.attach(&at.surface, "Claude Code"); }
+        "UserPromptSubmit" => {
+            let id = flow.attach(&at.surface, "Claude Code");
+            let short: String = s(&event["prompt"]).chars().take(400).collect();
+            if let Some(a) = flow.agents.iter_mut().find(|a| a.id == id) {
+                a.status = "working".into();
+                if a.task.is_empty() { a.task = short; }
+            }
+        }
+        "PreToolUse" if matches!(tool, "Task" | "Agent") => {
+            let input = &event["tool_input"];
+            flow.spawned(&at.surface, call, s(&input["subagent_type"]), &format!("{} {}", s(&input["description"]), s(&input["prompt"])));
+        }
+        // A background agent returns at once while it is still working.
+        "PostToolUse" if matches!(tool, "Task" | "Agent") && event["tool_input"]["run_in_background"] != true => flow.returned(call),
+        _ => {}
+    }
+    if serde_json::to_value(&flow).unwrap_or_default() != before {
+        crate::flow::save(&db, &at.project, &mut flow);
+        changed(app, &at.project);
+    }
+    let text = match kind {
+        "SessionStart" => format!("{}{}", memory::brief(&db, &state, &at, &agents), crate::flow::guidance(&flow, &at.surface)),
+        "UserPromptSubmit" => { note("task", s(&event["prompt"])); format!("{}{}", memory::unread_text(&db, &state, &at), crate::flow::guidance(&flow, &at.surface)) }
+        "PostToolUse" => {
+            let mut text = memory::unread_text(&db, &state, &at);
+            let edited = matches!(s(&event["tool_name"]), "Edit" | "Write" | "MultiEdit" | "NotebookEdit");
+            let root = state.projects.iter().find(|p| p.id == at.project).map(|p| p.dir.replace('\\', "/"));
+            let input = &event["tool_input"];
+            let file = [&input["file_path"], &input["notebook_path"]].into_iter().map(s).find(|f| !f.is_empty()).unwrap_or_default().replace('\\', "/");
+            if let (true, Some(root)) = (edited, root) {
+                let prefix = format!("{}/", root.trim_end_matches('/'));
+                // Windows paths compare without case; what is stored keeps the file's own.
+                if file.len() > prefix.len() && file.get(..prefix.len()).is_some_and(|x| x.eq_ignore_ascii_case(&prefix)) {
+                    if let Some(warning) = memory::touched(&db, &state, &at, &file[prefix.len()..]) { text = format!("{text}\n{warning}"); }
+                    changed(app, &at.project);
+                }
+            }
+            text
+        }
+        "Stop" => { note("activity", s(&event["last_assistant_message"])); String::new() }
+        _ => return None,
+    };
+    drop(db);
+    if matches!(kind, "UserPromptSubmit" | "Stop") || !text.is_empty() { changed(app, &at.project); }
+    if text.trim().is_empty() { return None; }
+    Some(json!({"hookSpecificOutput": {"hookEventName": kind, "additionalContext": text.trim()}}))
+}
+
+/// Whether Claude Code is set up to read and report on its own.
+fn hooks_connected() -> bool {
+    std::env::var("USERPROFILE").ok().and_then(|home| fs::read_to_string(Path::new(&home).join(".claude").join("settings.json")).ok()).is_some_and(|t| t.contains("termix claude-hook"))
 }
 
 /// Environment every terminal gets so `termix` works inside it.

@@ -40,13 +40,10 @@ export const defaultKeys: Record<string, string> = {
   'project.new': 'Ctrl+Alt+N',
   'view.map': 'Ctrl+Alt+M',
   'view.workspace': 'Ctrl+Alt+1',
-  'view.canvas': 'Ctrl+Alt+2',
   'view.dashboard': 'Ctrl+Alt+3',
-  'view.inbox': 'Ctrl+Alt+4',
   'view.activity': 'Ctrl+Alt+5',
   'view.history': 'Ctrl+Alt+6',
   'view.files': 'Ctrl+Alt+7',
-  'view.focus': 'Ctrl+Alt+F',
   'snapshot.take': 'Ctrl+Alt+S',
 };
 for (let i = 1; i <= 9; i++) {

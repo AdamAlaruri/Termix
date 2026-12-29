@@ -91,3 +91,12 @@ export function nudge(root: LayoutNode, paneId: string, direction: Direction, st
 export function setRatio(root: LayoutNode, splitId: string, ratio: number): LayoutNode {
   return replace(root, splitId, (n) => ({ ...(n as SplitNode), ratio: Math.min(0.9, Math.max(0.1, ratio)) }));
 }
+
+/** Panes as an even grid, read left to right then top to bottom: as square as the count allows. */
+export function grid(list: PaneNode[]): LayoutNode {
+  const stack = (nodes: LayoutNode[], dir: 'row' | 'col'): LayoutNode =>
+    nodes.length === 1 ? nodes[0] : { type: 'split', id: uid(), dir, ratio: 1 / nodes.length, a: nodes[0], b: stack(nodes.slice(1), dir) };
+  const rows = Math.round(Math.sqrt(list.length)) || 1;
+  const cols = Math.ceil(list.length / rows);
+  return stack(Array.from({ length: Math.ceil(list.length / cols) }, (_, i) => stack(list.slice(i * cols, (i + 1) * cols), 'row')), 'col');
+}

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Mutex;
 
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 const FILE: &str = "workspace.json";
 const BACKUPS: usize = 3;
 const MAX_CLOSED: usize = 20;
@@ -179,6 +179,9 @@ pub struct Project {
     pub name: String,
     #[serde(default = "default_icon")]
     pub icon: String,
+    /// Accent color as `#rrggbb`; empty uses the app's accent.
+    #[serde(default)]
+    pub color: String,
     #[serde(default)]
     pub dir: String,
     #[serde(default)]
@@ -187,9 +190,9 @@ pub struct Project {
     pub archived: bool,
     #[serde(default = "yes")]
     pub expanded: bool,
-    /// Let Claude Code refresh this project's workflow maps when the project changes.
-    #[serde(default)]
-    pub ai_maps: bool,
+    /// Claude Code keeps this project's documentation current. On unless switched off.
+    #[serde(default = "yes")]
+    pub auto_docs: bool,
 }
 fn default_icon() -> String { "folder".into() }
 fn yes() -> bool { true }
@@ -222,13 +225,13 @@ pub struct Patch {
     pub starred: Option<bool>,
     pub archived: Option<bool>,
     pub expanded: Option<bool>,
-    pub ai_maps: Option<bool>,
+    pub auto_docs: Option<bool>,
 }
 
 #[derive(Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Op {
-    ProjectCreate { name: Option<String>, dir: String, icon: Option<String>, shell_id: Option<String> },
+    ProjectCreate { name: Option<String>, dir: String, icon: Option<String>, color: Option<String>, shell_id: Option<String> },
     ProjectUpdate { id: String, patch: Patch },
     ProjectDelete { id: String },
     ProjectMove { id: String, to: usize },
@@ -244,8 +247,6 @@ pub enum Op {
 
 fn folder_name(dir: &str) -> String {
     let t = dir.trim_end_matches(['\\', '/']);
-    let home = std::env::var("USERPROFILE").unwrap_or_default();
-    if !home.is_empty() && t.eq_ignore_ascii_case(&home) { return "Home".into(); }
     t.rsplit(['\\', '/']).next().filter(|n| !n.is_empty()).unwrap_or("Project").to_string()
 }
 
@@ -270,20 +271,18 @@ impl State {
         if self.deleted.len() > MAX_DELETED { self.deleted.drain(..self.deleted.len() - MAX_DELETED); }
     }
 
-    /// Restores every invariant: each session has a project, each live project a session, and something is active.
-    pub fn repair(&mut self, home: &str) {
+    /// Restores every invariant: each session has a project, each live project a session, and a session is active whenever one can be.
+    /// There may be no project at all: nothing is created on the user's behalf.
+    pub fn repair(&mut self) {
         self.schema = SCHEMA;
         let mut seen = HashSet::new();
         self.projects.retain(|p| !p.id.is_empty() && seen.insert(p.id.clone()));
         let mut seen = HashSet::new();
         self.sessions.retain(|s| !s.id.is_empty() && seen.insert(s.id.clone()));
-        if !self.projects.iter().any(|p| !p.archived) {
-            self.projects.push(Project { id: new_id(), name: folder_name(home), icon: default_icon(), dir: home.into(), starred: false, archived: false, expanded: true, ai_maps: false });
-        }
         let known: HashSet<String> = self.projects.iter().map(|p| p.id.clone()).collect();
-        let fallback = self.projects.iter().find(|p| !p.archived).unwrap().id.clone();
+        // A session cannot outlive its folder: there is nowhere else it belongs.
+        self.sessions.retain(|s| known.contains(&s.project_id));
         for s in &mut self.sessions {
-            if !known.contains(&s.project_id) { s.project_id = fallback.clone(); }
             s.repair();
         }
         let empty: Vec<(String, String)> = self.projects.iter().filter(|p| !p.archived && !self.sessions.iter().any(|s| s.project_id == p.id && !s.archived)).map(|p| (p.id.clone(), p.dir.clone())).collect();
@@ -298,9 +297,9 @@ impl State {
         }
     }
 
-    pub fn apply(&mut self, op: Op, home: &str) -> Result<(), String> {
+    pub fn apply(&mut self, op: Op) -> Result<(), String> {
         match op {
-            Op::ProjectCreate { name, dir, icon, shell_id } => {
+            Op::ProjectCreate { name, dir, icon, color, shell_id } => {
                 if !Path::new(&dir).is_dir() { return Err(format!("\"{dir}\" is not a folder")); }
                 // Opening a folder that already is a project goes to it instead of making a twin.
                 let norm = |d: &str| d.trim_end_matches(['\\', '/']).to_lowercase();
@@ -317,12 +316,12 @@ impl State {
                                 self.sessions.push(s);
                             }
                         }
-                        self.repair(home);
+                        self.repair();
                         return Ok(());
                     }
                 }
                 let id = new_id();
-                self.projects.push(Project { id: id.clone(), name: name_of(name).unwrap_or_else(|| folder_name(&dir)), icon: icon.unwrap_or_else(default_icon), dir: dir.clone(), starred: false, archived: false, expanded: true, ai_maps: false });
+                self.projects.push(Project { id: id.clone(), name: name_of(name).unwrap_or_else(|| folder_name(&dir)), icon: icon.unwrap_or_else(default_icon), color: color.unwrap_or_default(), dir: dir.clone(), starred: false, archived: false, expanded: true, auto_docs: true });
                 let s = Session::fresh(&id, &dir, shell_id);
                 self.active_session = s.id.clone();
                 self.sessions.push(s);
@@ -332,11 +331,12 @@ impl State {
                 let p = self.project_mut(&id)?;
                 if let Some(n) = name_of(patch.name) { p.name = n; }
                 if let Some(v) = patch.icon { p.icon = v; }
+                if let Some(v) = patch.color { p.color = v; }
                 if let Some(v) = patch.dir { p.dir = v; }
                 if let Some(v) = patch.starred { p.starred = v; }
                 if let Some(v) = patch.archived { p.archived = v; }
                 if let Some(v) = patch.expanded { p.expanded = v; }
-                if let Some(v) = patch.ai_maps { p.ai_maps = v; }
+                if let Some(v) = patch.auto_docs { p.auto_docs = v; }
             }
             Op::ProjectDelete { id } => {
                 self.project_mut(&id)?;
@@ -407,12 +407,12 @@ impl State {
             }
             Op::Revive { ids } => self.deleted.retain(|d| !ids.contains(d)),
         }
-        self.repair(home);
+        self.repair();
         Ok(())
     }
 
     /// Takes the live layouts from the renderer. Flags and order stay as Rust has them.
-    pub fn sync(&mut self, incoming: &Value, home: &str) {
+    pub fn sync(&mut self, incoming: &Value) {
         for raw in incoming["sessions"].as_array().into_iter().flatten() {
             let Ok(mut next) = serde_json::from_value::<Session>(raw.clone()) else {
                 crate::log::warn("session.rejected", json!({"id": raw["id"]}));
@@ -431,7 +431,7 @@ impl State {
         }
         if let Some(a) = incoming["activeSession"].as_str() { self.active_session = a.into(); }
         if let Some(v) = incoming["sidebarVisible"].as_bool() { self.sidebar_visible = v; }
-        self.repair(home);
+        self.repair();
     }
 }
 
@@ -445,7 +445,7 @@ pub fn migrate_v1(old: &Value, home: &str) -> State {
             Some(p) => p.id.clone(),
             None => {
                 let id = new_id();
-                state.projects.push(Project { id: id.clone(), name: folder_name(&dir), icon: default_icon(), dir, starred: false, archived: false, expanded: true, ai_maps: false });
+                state.projects.push(Project { id: id.clone(), name: folder_name(&dir), icon: default_icon(), color: String::new(), dir, starred: false, archived: false, expanded: true, auto_docs: true });
                 id
             }
         };
@@ -454,7 +454,7 @@ pub fn migrate_v1(old: &Value, home: &str) -> State {
     }
     state.active_session = old["activeWorkspace"].as_str().unwrap_or_default().into();
     state.sidebar_visible = old["sidebarVisible"].as_bool().unwrap_or(true);
-    state.repair(home);
+    state.repair();
     state
 }
 
@@ -463,6 +463,25 @@ fn parse(file: &Path) -> Result<State, String> {
     let state: State = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
     if state.schema > SCHEMA { return Err(format!("written by a newer Termix (schema {})", state.schema)); }
     Ok(state)
+}
+
+/// Earlier versions made a "Home" project on their own. An untouched one is removed; one that was
+/// used keeps everything and takes its folder's name.
+fn retire_home(state: &mut State, home: &str) {
+    if state.schema >= 3 || home.is_empty() { return; }
+    let Some(i) = state.projects.iter().position(|p| p.name == "Home" && p.dir.eq_ignore_ascii_case(home)) else { return };
+    let id = state.projects[i].id.clone();
+    let mine: Vec<&Session> = state.sessions.iter().filter(|s| s.project_id == id).collect();
+    let pristine = !state.projects[i].starred && mine.len() <= 1 && mine.iter().all(|s| {
+        s.name.is_none() && !s.starred && s.closed.is_empty() && s.surfaces.len() == 1
+            && s.surfaces.values().all(|t| !t.extra.contains_key("customTitle") && !t.extra.contains_key("resume"))
+    });
+    if pristine {
+        state.projects.remove(i);
+        state.sessions.retain(|s| s.project_id != id);
+    } else {
+        state.projects[i].name = folder_name(home);
+    }
 }
 
 /// Write to a temporary file, flush it to disk, then swap it in.
@@ -484,7 +503,8 @@ pub fn load(dir: &Path, home: &str) -> (State, Option<String>) {
     if main.exists() {
         match parse(&main) {
             Ok(mut s) => {
-                s.repair(home);
+                retire_home(&mut s, home);
+                s.repair();
                 // Keep a few generations from earlier runs.
                 for n in (1..BACKUPS).rev() { let _ = fs::copy(backup(dir, n), backup(dir, n + 1)); }
                 let _ = fs::copy(&main, backup(dir, 1));
@@ -501,21 +521,19 @@ pub fn load(dir: &Path, home: &str) -> (State, Option<String>) {
     // `workspace.prev.json` is the save before last; the numbered files are from earlier runs.
     for file in std::iter::once(dir.join("workspace.prev.json")).chain((1..=BACKUPS).map(|n| backup(dir, n))) {
         if let Ok(mut s) = parse(&file) {
-            s.repair(home);
+            retire_home(&mut s, home);
+            s.repair();
             let what = format!("Restored projects and sessions from {}.", file.file_name().unwrap_or_default().to_string_lossy());
             return (s, Some(notice.map_or(what.clone(), |n| format!("{n} {what}"))));
         }
     }
     let old = fs::read_to_string(dir.join("session.json")).ok().and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok());
     if let Some(old) = old.filter(|v| v["version"] == 1) { return (migrate_v1(&old, home), notice); }
-    let mut s = State::empty();
-    s.repair(home);
-    (s, notice)
+    (State::empty(), notice)
 }
 
 pub struct Store {
     dir: PathBuf,
-    home: String,
     state: Mutex<State>,
     dirty: AtomicBool,
     /// Held while writing, so the saver thread and shutdown cannot interleave.
@@ -527,7 +545,7 @@ impl Store {
     pub fn open(dir: &Path) -> Store {
         let home = std::env::var("USERPROFILE").unwrap_or_default();
         let (state, notice) = load(dir, &home);
-        Store { dir: dir.into(), home, state: Mutex::new(state), dirty: AtomicBool::new(true), writing: Default::default(), notice }
+        Store { dir: dir.into(), state: Mutex::new(state), dirty: AtomicBool::new(true), writing: Default::default(), notice }
     }
     fn lock(&self) -> std::sync::MutexGuard<'_, State> { self.state.lock().unwrap_or_else(|p| p.into_inner()) }
     pub fn snapshot(&self) -> State { self.lock().clone() }
@@ -538,14 +556,14 @@ impl Store {
         let op: Op = serde_json::from_value(op).map_err(|e| format!("invalid change: {e}"))?;
         let mut state = self.lock();
         let mut next = state.clone();
-        next.apply(op, &self.home)?;
+        next.apply(op)?;
         *state = next;
         self.dirty.store(true, SeqCst);
         serde_json::to_value(&*state).map_err(|e| e.to_string())
     }
 
     pub fn sync(&self, incoming: &Value) {
-        self.lock().sync(incoming, &self.home);
+        self.lock().sync(incoming);
         self.dirty.store(true, SeqCst);
     }
 
@@ -573,10 +591,10 @@ mod tests {
     }
     fn state(dir: &Path) -> State {
         let mut s = State::empty();
-        s.repair(&dir.to_string_lossy());
+        apply(&mut s, json!({"op": "projectCreate", "name": "Start", "dir": dir.to_string_lossy()}));
         s
     }
-    fn apply(s: &mut State, v: Value) { s.apply(serde_json::from_value(v).unwrap(), "C:\\").unwrap(); }
+    fn apply(s: &mut State, v: Value) { s.apply(serde_json::from_value(v).unwrap()).unwrap(); }
 
     #[test]
     fn project_and_session_lifecycle() {
@@ -612,7 +630,7 @@ mod tests {
         let mut s = state(&dir);
         let old = s.sessions[0].clone();
         apply(&mut s, json!({"op": "sessionDelete", "id": old.id}));
-        s.sync(&json!({"sessions": [old]}), "C:\\");
+        s.sync(&json!({"sessions": [old]}));
         assert!(!s.sessions.iter().any(|x| x.id == old.id));
     }
 
@@ -659,6 +677,36 @@ mod tests {
         assert_eq!(s.sessions.len(), 2);
         assert_eq!(s.active_session, "two");
         assert_eq!(s.sessions[0].surfaces["t"].extra["cwd"], "C:\\code\\api");
+    }
+
+    #[test]
+    fn nothing_exists_until_the_user_makes_a_folder() {
+        let dir = temp("blank");
+        let (s, notice) = load(&dir, "C:\\Users\\x");
+        assert!(s.projects.is_empty() && s.sessions.is_empty() && s.active_session.is_empty() && notice.is_none());
+        let mut s = state(&dir);
+        let only = s.projects[0].id.clone();
+        apply(&mut s, json!({"op": "projectUpdate", "id": only, "patch": {"color": "#ff8800", "icon": "code"}}));
+        assert_eq!((s.projects[0].color.as_str(), s.projects[0].icon.as_str()), ("#ff8800", "code"));
+        apply(&mut s, json!({"op": "projectDelete", "id": only}));
+        assert!(s.projects.is_empty() && s.sessions.is_empty() && s.active_session.is_empty());
+    }
+
+    #[test]
+    fn an_untouched_home_project_is_dropped_and_a_used_one_is_renamed() {
+        let home = "C:\\Users\\x";
+        let old = |name: Option<&str>| {
+            let mut session = Session::fresh("h", home, None);
+            session.name = name.map(Into::into);
+            State { schema: 2, projects: vec![Project { id: "h".into(), name: "Home".into(), icon: default_icon(), color: String::new(), dir: home.into(), starred: false, archived: false, expanded: true, auto_docs: true }], sessions: vec![session], ..State::empty() }
+        };
+        let mut untouched = old(None);
+        retire_home(&mut untouched, home);
+        assert!(untouched.projects.is_empty() && untouched.sessions.is_empty());
+        let mut used = old(Some("work"));
+        retire_home(&mut used, home);
+        assert_eq!(used.projects[0].name, "x");
+        assert_eq!(used.sessions.len(), 1);
     }
 
     #[test]

@@ -31,18 +31,36 @@ npm run test:app
 
 Set `TERMIX_TEST_AI=1` to include one real Claude Code map update.
 
-## Projects, sessions and maps
+## Projects, sessions and the Project Workflow
 
 A **project** is a folder. It holds any number of **sessions**, and each session has its own terminals, splits, folders and layout. Open a folder with **Open project** at the bottom of the sidebar; everything else (rename, star, duplicate, reorder, archive, delete, settings) is on right-click.
 
-The **workflow map** (Ctrl+Alt+M) exists per project and per session. Rust builds it from the folder, its imports, its git changes and the session's terminals and agents. **Update with Claude** asks Claude Code, read-only, to describe and extend it; **Auto** does that after meaningful changes, at most every 10 minutes while the map is open, and is off by default. Move, rename, recolor, annotate, connect, add, hide or lock anything: regeneration keeps your changes, and a locked node is never touched.
+**Project Workflow** (Ctrl+Alt+M) is the one map of a project: its sessions, terminals, agents, tasks, messages between terminals and the codebase. It updates itself from what is running. Plans and their tasks are made there, run there, or handed to a terminal. **Update with Claude** asks Claude Code, read-only, to describe the codebase; you review changes to what is already there, and parts you renamed, annotated, hid or locked stay yours.
+
+## Codebase and Agentic Workflows
+
+**Codebase** maps every folder, file, function and class, and what imports what. Pick a file to see its notes, its importers and which terminal changed it recently. Two terminals editing one file within 30 minutes are warned (needs the Claude Code hooks). Terminals read the same information with `termix code [PATH]`.
+
+**Agentic Workflows** is a drawing board: drag orchestrators, agents, terminals, conditions and outputs, and connect them. **Build with Claude** turns the drawing into tasks, lists any step it left out or reordered, and waits for you to choose Implement. **Start** runs it in real terminals: each task opens (or reuses) a Claude Code agent in the run's own session once what it waits for is done, the **Terminals** tab shows them with their tasks, and agents report with `termix msg done`. It needs the Claude Code CLI. **Run in background** runs the same tasks without terminals. Drag agent profiles from the palette onto the canvas, and save a drawing as a template. Project Workflow shows the run live.
+
+## Shared memory and terminal messages
+
+Termix keeps project, session and terminal memory in its own database. In any Termix terminal:
+
+```powershell
+termix brief
+termix memory add --kind decision "Use SQLite for storage"
+termix msg send --to all --type discovery "The auth tests need a running server"
+```
+
+`termix help` lists the rest. Connect Claude Code under Settings > Agents and it receives this context and new messages on its own.
 
 ## Use
 
 | Action | Keys |
 |---|---|
 | New session / open project | Ctrl+Shift+N / Ctrl+Alt+N |
-| Workflow map / reopen closed tab | Ctrl+Alt+M / Ctrl+Alt+T |
+| Project Workflow / reopen closed tab | Ctrl+Alt+M / Ctrl+Alt+T |
 | New terminal tab / close tab | Ctrl+Shift+T / Ctrl+Shift+W |
 | Split right / down | Ctrl+Shift+D / Ctrl+Alt+D |
 | Focus pane / resize pane | Ctrl+Alt+arrows / Alt+Shift+arrows |
@@ -106,7 +124,7 @@ Terminal output is saved to a local searchable history; turn it off in Settings.
 
 ## Architecture
 
-- `src-tauri/` (Rust): the app. Projects, sessions, persistence and migrations (`store.rs`), workflow maps (`map.rs`), terminals and the detached session host (`pty.rs`), logging (`log.rs`), and the `termix` CLI.
+- `src-tauri/` (Rust): the app. Projects, sessions, persistence and migrations (`store.rs`), the codebase map (`map.rs`), shared memory and messages (`memory.rs`), terminals and the detached session host (`pty.rs`), logging (`log.rs`), and the `termix` CLI.
 - `src/renderer/` (React and xterm.js): the window. It holds the live split layout and reports it to Rust, which owns what is saved.
 
 Data is in `%APPDATA%\Termix-rs`: `workspace.json` (versioned, written atomically, with three backups), `maps\`, `scrollback\`, `settings.json` and `termix.log`.

@@ -1,4 +1,4 @@
-//! SQLite: key-value documents, activity, inbox, searchable history and snapshots.
+//! SQLite: key-value documents, activity, searchable history and snapshots.
 use regex::Regex;
 use rusqlite::{params_from_iter, types::Value as Sql, types::ValueRef, Connection};
 use serde_json::{json, Map, Value};
@@ -36,13 +36,13 @@ impl Db {
           CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, time INTEGER, type TEXT, title TEXT, detail TEXT, workspaceId TEXT, surfaceId TEXT, agent TEXT, project TEXT);
           CREATE INDEX IF NOT EXISTS events_time ON events(time);
-          CREATE TABLE IF NOT EXISTS inbox (id TEXT PRIMARY KEY, time INTEGER, data TEXT);
           CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY, time INTEGER, surfaceId TEXT, workspaceId TEXT, project TEXT, title TEXT, kind TEXT, text TEXT, bookmarked INTEGER DEFAULT 0);
           CREATE INDEX IF NOT EXISTS history_time ON history(time);
           CREATE VIRTUAL TABLE IF NOT EXISTS history_fts USING fts5(text, content='history', content_rowid='id', tokenize='unicode61');
           CREATE TRIGGER IF NOT EXISTS history_ai AFTER INSERT ON history BEGIN INSERT INTO history_fts(rowid, text) VALUES (new.id, new.text); END;
           CREATE TRIGGER IF NOT EXISTS history_ad AFTER DELETE ON history BEGIN INSERT INTO history_fts(history_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
           CREATE TABLE IF NOT EXISTS snapshots (id TEXT PRIMARY KEY, time INTEGER, name TEXT, description TEXT, auto INTEGER, data TEXT);")?;
+        c.execute_batch(crate::memory::SCHEMA)?;
         Ok(Db {
             c, partial: Default::default(), last: Default::default(), info: Default::default(), queue: vec![], history_on: true,
             ansi: Regex::new(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[()][0-9A-Za-z]|.)").unwrap(),
@@ -159,6 +159,5 @@ impl Db {
         let before = [Value::from(now() - days * 86_400_000)];
         self.run("DELETE FROM history WHERE time < ? AND bookmarked = 0", &before);
         self.run("DELETE FROM events WHERE time < ?", &before);
-        self.run("DELETE FROM inbox WHERE time < ?", &before);
     }
 }

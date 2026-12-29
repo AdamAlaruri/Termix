@@ -1,20 +1,22 @@
-// Agent profiles: a list, a sectioned editor that saves on request, and a preview of what will run.
-import type { AgentCli, AgentProfile } from '../../shared/types';
+// Agent profiles: a board of Claude Code configurations by role, and the selected one in detail.
+// Changes are saved as they are made.
+import type { AgentProfile } from '../../shared/types';
 import * as agentsApi from '../agents';
-import { data, save } from '../data';
+import { data, fromRole, roles, save } from '../data';
 import { uid } from '../layout';
+import * as store from '../store';
 import { emit, state, useStore } from '../store';
 import { svc } from '../svc';
-import { Icon } from '../ui/icons';
+import { Icon, ProviderLogo } from '../ui/icons';
 import { ask, Btn, confirm, report, View } from './common';
-import { Card, Segmented, Setting, Toggle } from './controls';
+import { Setting, Toggle } from './controls';
 
 export const envText = (env?: Record<string, string>) => Object.entries(env ?? {}).map(([k, v]) => `${k}=${v}`).join('\n');
 export const parseEnv = (text: string) => Object.fromEntries(text.split('\n').map((l) => l.split(/=(.*)/s)).filter((p) => /^\w+$/.test(p[0].trim()) && p.length > 1).map((p) => [p[0].trim(), p[1]]));
 
-const clis: [AgentCli, string][] = [['claude', 'Claude Code (Anthropic)'], ['codex', 'Codex (OpenAI)'], ['gemini', 'Gemini CLI (Google)'], ['aider', 'Aider'], ['opencode', 'OpenCode'], ['custom', 'Custom command']];
-const avatars = ['bot', 'sparkle', 'brain', 'code', 'beaker', 'search', 'wrench', 'shield', 'cpu', 'organization', 'user', 'terminal'];
-const tints = ['#3478f6', '#8532b5', '#c02d6b', '#d0453c', '#cc5a18', '#35b866', '#27bdbd', '#7d93c4'];
+const tints = ['#8a8a85', '#3478f6', '#8532b5', '#c02d6b', '#d0453c', '#cc5a18', '#35b866', '#27bdbd'];
+const modes: [string, string, string][] = [['', 'Default', 'Claude Code’s own setting.'], ['default', 'Ask first', 'Asks before anything not switched on below.'], ['plan', 'Plan only', 'Reads and proposes; changes nothing.'], ['acceptEdits', 'Accept edits', 'File edits go through without asking.']];
+const models: [string, string][] = [['', 'Default'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']];
 /** Claude Code tool names behind each switch. */
 const capabilities: [string, string, string[]][] = [
   ['Read files', 'Read and search the project without asking.', ['Read', 'Glob', 'Grep']],
@@ -26,8 +28,6 @@ const capabilities: [string, string, string[]][] = [
 const toolList = (s = '') => (s.match(/(?:\([^)]*\)|[^,(])+/g) ?? []).map((t) => t.trim()).filter(Boolean);
 
 let picked = '';
-/** Unsaved edits, kept while the user looks at something else. */
-const drafts = new Map<string, AgentProfile>();
 
 export function editProfile(id: string) {
   picked = id;
@@ -37,122 +37,100 @@ export function editProfile(id: string) {
 
 export function setModel(p: AgentProfile, model: string) {
   p.model = model.trim() || undefined;
-  const draft = drafts.get(p.id);
-  if (draft) draft.model = p.model;
   save('profiles');
 }
 
-const clone = (p: AgentProfile): AgentProfile => JSON.parse(JSON.stringify(p));
-/** Undefined and empty values count as the same, so typing and erasing leaves a profile unchanged. */
-const same = (a: AgentProfile, b: AgentProfile) => {
-  const norm = (p: AgentProfile) => JSON.stringify(Object.entries(p).filter(([, v]) => v !== undefined && v !== '' && !(typeof v === 'object' && !Object.keys(v as object).length)).sort());
-  return norm(a) === norm(b);
-};
-
 export const Avatar = ({ p, size = 28 }: { p: AgentProfile; size?: number }) =>
-  <span className="avatar" style={{ width: size, height: size, ['--tint' as string]: p.color ?? '#3478f6' }}><Icon name={p.icon ?? 'bot'} size={Math.round(size * 0.55)} /></span>;
+  <span className="avatar" style={{ width: size, height: size, ['--tint' as string]: p.color ?? tints[0] }}>{p.cli === 'claude' || p.cli === 'gemini' ? <ProviderLogo cli={p.cli} size={Math.round(size * 0.55)} /> : <Icon name={p.icon ?? 'bot'} size={Math.round(size * 0.55)} />}</span>;
 
-function Editor({ p }: { p: AgentProfile }) {
-  const draft = drafts.get(p.id) ?? p;
-  const dirty = drafts.has(p.id) && !same(draft, p);
+/** Running now, in a terminal or a workflow task; otherwise free. */
+function availability(p: AgentProfile): [string, string] {
+  const open = [...agentsApi.spawned].filter(([surface, id]) => id === p.id && store.ownerOf(surface)).length;
+  if (open) return ['busy', open === 1 ? 'Running in a terminal' : `Running in ${open} terminals`];
+  const working = data.runs.some((r) => r.status === 'running' && data.diagrams.find((d) => d.id === r.workflowId)?.nodes.some((n) => n.profileId === p.id && r.tasks[n.id]?.status === 'running'));
+  return working ? ['busy', 'Working on a task'] : ['ok', 'Available'];
+}
+/** The terminals it is running in, and the projects it is running or planned in. */
+function placesOf(p: AgentProfile) {
+  const surfaces = [...agentsApi.spawned].flatMap(([surface, id]) => { const w = id === p.id ? store.ownerOf(surface) : undefined; return w ? [{ w, title: store.surfaceTitle(w.surfaces[surface]) }] : []; });
+  const planned = data.diagrams.filter((d) => d.nodes.some((n) => n.profileId === p.id)).map((d) => d.projectId);
+  const projects = [...new Set([...surfaces.map((s) => s.w.projectId), ...planned])].flatMap((id) => state.projects.find((x) => x.id === id) ?? []);
+  return { terminals: surfaces.map((s) => s.title), projects };
+}
+const modelLabel = (p: AgentProfile) => models.find(([v]) => v === p.model)?.[1] ?? p.model!;
+const workflowsOf = (p: AgentProfile) => data.diagrams.filter((d) => d.nodes.some((n) => n.profileId === p.id)).map((d) => d.name);
+const abilities = (p: AgentProfile) => { const tools = toolList(p.tools); return capabilities.filter(([, , names]) => names.every((n) => tools.includes(n))).map(([label]) => label); };
+
+function Detail({ p }: { p: AgentProfile }) {
   const set = (patch: Partial<AgentProfile>) => {
-    const next = { ...clone(draft), ...patch };
-    drafts.set(p.id, next);
-    emit(false);
-  };
-  const commit = () => {
-    const next = drafts.get(p.id);
-    if (!next) return;
-    for (const key of Object.keys(p) as (keyof AgentProfile)[]) if (next[key] === undefined) delete p[key];
-    Object.assign(p, next, { name: next.name.trim() || p.name });
-    drafts.delete(p.id);
+    for (const [key, value] of Object.entries(patch)) if (value === undefined || value === '') delete p[key as keyof AgentProfile]; else Object.assign(p, { [key]: value });
+    p.name ??= 'Agent';
+    p.description ??= '';
     save('profiles');
   };
-  const cancel = () => { drafts.delete(p.id); emit(false); };
-  const input = (key: 'name' | 'description' | 'role' | 'model' | 'cwd' | 'command' | 'tools', placeholder = '') =>
-    <input value={draft[key] ?? ''} placeholder={placeholder} aria-label={key} onChange={(e) => set({ [key]: e.target.value })} />;
-  const tools = toolList(draft.tools);
-  const claude = draft.cli === 'claude';
-  const takesTask = !['aider', 'opencode'].includes(draft.cli);
+  const tools = toolList(p.tools);
+  const claude = p.cli === 'claude';
+  const role = roles.find((r) => r.role === p.role);
+  const text = (key: 'name' | 'description' | 'cwd' | 'command' | 'tools' | 'model', placeholder: string, label: string) =>
+    <input key={`${p.id}-${key}-${p[key] ?? ''}`} aria-label={label} placeholder={placeholder} defaultValue={p[key] ?? ''} onBlur={(e) => { if (e.target.value !== (p[key] ?? '')) set({ [key]: e.target.value }); }} />;
 
   return (
-    <form className="profile-editor" onSubmit={(e) => { e.preventDefault(); commit(); }}>
-      <div className="profile-scroll">
-        <div className="profile-preview">
-          <Avatar p={draft} size={44} />
-          <div>
-            <h2 className="ellipsis">{draft.name || 'Unnamed agent'}</h2>
-            <p className="ellipsis">{[draft.role, clis.find((c) => c[0] === draft.cli)?.[1], draft.model].filter(Boolean).join(' · ')}</p>
-          </div>
-          <span className="spacer" />
-          <Btn disabled={dirty} title={dirty ? 'Save your changes first' : undefined} onClick={() => agentsApi.launch(p.id)}><Icon name="play" size={13} />Start</Btn>
-          <Btn disabled={dirty || !takesTask} onClick={() => ask('Task', '', (task) => agentsApi.launch(p.id, { task, split: true }))}>Start with task…</Btn>
+    <aside className="agent-detail" aria-label={`Settings of ${p.name}`}>
+      <header>
+        <Avatar p={p} size={34} />
+        <div>
+          <input className="agent-name" key={`${p.id}-${p.name}`} aria-label="Name" defaultValue={p.name} onBlur={(e) => e.target.value.trim() && set({ name: e.target.value.trim() })} />
+          {text('description', 'What this agent is for', 'Purpose')}
         </div>
-
-        <Card icon="user" title="Agent identity" description="How this agent appears in lists, search and the workflow map.">
-          <Setting label="Name">{input('name', 'Code reviewer')}</Setting>
-          <Setting label="Role" description="A short job title.">{input('role', 'Reviewer')}</Setting>
-          <Setting label="Description">{input('description', 'What this agent is for')}</Setting>
-          <Setting label="Avatar">
-            <div className="picker">{avatars.map((a) => <button type="button" key={a} aria-label={a} className={(draft.icon ?? 'bot') === a ? 'on' : ''} onClick={() => set({ icon: a })}><Icon name={a} size={15} /></button>)}</div>
-          </Setting>
-          <Setting label="Color">
-            <div className="picker">{tints.map((c) => <button type="button" key={c} aria-label={c} className={(draft.color ?? tints[0]) === c ? 'on swatch-button' : 'swatch-button'} style={{ background: c }} onClick={() => set({ color: c })} />)}</div>
-          </Setting>
-        </Card>
-
-        <Card icon="cpu" title="Model configuration" description="Which command-line agent runs, and with which model. Temperature and context size are set inside each CLI.">
-          <Setting label="Provider"><select value={draft.cli} onChange={(e) => set({ cli: e.target.value as AgentCli })}>{clis.map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></Setting>
-          <Setting label="Model" description="Leave empty for the CLI’s default.">{input('model', 'CLI default')}</Setting>
-          {draft.cli === 'custom' && <Setting label="Startup command" description="{task} and {model} are replaced.">{input('command', 'my-agent --model {model} {task}')}</Setting>}
-        </Card>
-
-        <Card icon="shield" title="Capabilities" description={claude ? 'Switches pre-approve tools: the agent uses them without asking you first. Off means it asks.' : 'This CLI manages its own tool permissions.'}>
-          {claude ? (
-            <>
-              {capabilities.map(([label, description, names]) => (
-                <Setting key={label} label={label} description={description}>
-                  <Toggle label={label} on={names.every((n) => tools.includes(n))} change={(on) => set({ tools: [...tools.filter((t) => !names.includes(t)), ...(on ? names : [])].join(',') || undefined })} />
-                </Setting>
-              ))}
-              <Setting label="Tool rules" description="The exact list passed to Claude Code, for narrower rules.">{input('tools', 'Read,Edit,Bash(npm test)')}</Setting>
-              <Setting label="Permission mode">
-                <Segmented value={draft.permissions ?? ''} change={(v) => set({ permissions: v || undefined })} options={[['', 'CLI default'], ['default', 'Ask'], ['plan', 'Plan only'], ['acceptEdits', 'Accept edits']]} />
-              </Setting>
-            </>
-          ) : <p className="hint pad">No switches apply to this provider.</p>}
-        </Card>
-
-        <Card icon="sliders" title="Behavior" description="Instructions and execution preferences.">
-          <Setting stacked label="System instructions" description={claude ? 'Appended to Claude Code’s system prompt.' : takesTask ? 'Sent in front of the task.' : 'This CLI does not take instructions from Termix.'}>
-            <textarea rows={5} value={draft.instructions ?? ''} disabled={!takesTask && !claude} aria-label="instructions" placeholder="Review changes for bugs and explain each finding." onChange={(e) => set({ instructions: e.target.value })} />
-          </Setting>
-          <Setting label="Hierarchy template" description="The workflow template this agent leads.">
-            <select value={draft.template ?? ''} onChange={(e) => set({ template: e.target.value || undefined })}><option value="">None</option>{data.templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
-          </Setting>
-        </Card>
-
-        <Card icon="wrench" title="Advanced" description="Working directory, environment variables and secrets." collapsed>
-          <Setting label="Working directory">{input('cwd', 'Folder of the focused terminal')}</Setting>
-          <Setting stacked label="Environment variables" description="One NAME=value per line. Stored as plain text, so put keys under Secrets.">
-            {/* Keyed by the saved value, so half-typed lines are not rewritten while typing. */}
-            <textarea rows={3} key={envText(p.env)} defaultValue={envText(draft.env)} aria-label="environment" onChange={(e) => set({ env: parseEnv(e.target.value) })} />
-          </Setting>
-          <Secrets p={p} />
-        </Card>
-
-        <Card icon="terminal" title="Command preview" description="What Termix types into the new terminal.">
-          <pre className="output">{agentsApi.commandFor(draft) || 'No command set'}</pre>
-        </Card>
+      </header>
+      <div className="agent-actions">
+        <Btn primary onClick={() => agentsApi.launch(p.id)}><Icon name="play" size={13} />Start session</Btn>
+        <Btn disabled={['aider', 'opencode'].includes(p.cli)} onClick={() => ask('Task', '', (task) => agentsApi.launch(p.id, { task, split: true }))}>Start with task…</Btn>
       </div>
+      {!claude && <p className="agent-legacy">This profile runs “{p.cli}”, which Termix no longer offers. <button type="button" className="link-btn" onClick={() => set({ cli: 'claude', model: undefined, command: undefined })}>Switch it to Claude Code</button></p>}
 
-      <footer className="profile-footer">
-        <span className="hint">{dirty ? 'Unsaved changes' : 'All changes saved'}</span>
-        <span className="spacer" />
-        <Btn disabled={!dirty} onClick={cancel}>Cancel</Btn>
-        <button type="submit" className="btn primary" disabled={!dirty}>Save</button>
-      </footer>
-    </form>
+      <h3>Role</h3>
+      <div className="role-row">
+        {roles.map((r) => <button type="button" key={r.role} className={p.role === r.role ? 'on' : ''} aria-pressed={p.role === r.role} title={r.purpose} onClick={() => set({ role: r.role, icon: r.icon })}><Icon name={r.icon} size={14} />{r.role}</button>)}
+      </div>
+      {role && <p className="agent-explain">{role.purpose}. {(p.instructions !== role.instructions || p.tools !== role.tools || p.permissions !== role.permissions) && <button type="button" className="link-btn" onClick={() => set({ instructions: role.instructions, tools: role.tools, permissions: role.permissions, description: role.purpose })}>Reset to the {role.role} defaults</button>}</p>}
+
+      <h3>Instructions</h3>
+      <textarea rows={5} key={`${p.id}-${p.instructions ?? ''}`} aria-label="System instructions" placeholder="How this agent should work." defaultValue={p.instructions ?? ''} onBlur={(e) => { if (e.target.value !== (p.instructions ?? '')) set({ instructions: e.target.value }); }} />
+
+      {claude && <>
+        <h3>Allowed without asking</h3>
+        {capabilities.map(([label, description, names]) => (
+          <div className="agent-toggle" key={label}>
+            <span>{label}<small>{description}</small></span>
+            <Toggle label={label} on={names.every((n) => tools.includes(n))} change={(on) => set({ tools: [...tools.filter((t) => !names.includes(t)), ...(on ? names : [])].join(',') })} />
+          </div>
+        ))}
+
+        <h3>Permission mode</h3>
+        <div className="orch-pick">{modes.map(([v, label]) => <button type="button" key={v} className={(p.permissions ?? '') === v ? 'on' : ''} aria-pressed={(p.permissions ?? '') === v} onClick={() => set({ permissions: v })}>{label}</button>)}</div>
+        <p className="agent-explain">{modes.find((m) => m[0] === (p.permissions ?? ''))?.[2] ?? p.permissions}</p>
+
+        <h3>Model</h3>
+        <div className="orch-pick"><span className="provider"><ProviderLogo cli={p.cli} size={16} /></span>{models.map(([v, label]) => <button type="button" key={v} className={(p.model ?? '') === v ? 'on' : ''} aria-pressed={(p.model ?? '') === v} onClick={() => set({ model: v })}>{label}</button>)}</div>
+      </>}
+
+      <details className="agent-advanced">
+        <summary>Advanced</summary>
+        {claude && <Setting stacked label="Exact model id" description="Overrides the choice above.">{text('model', 'Claude Code default', 'Model id')}</Setting>}
+        {claude && <Setting stacked label="Tool rules" description="The list passed to Claude Code, for narrower rules.">{text('tools', 'Read,Edit,Bash(npm test)', 'Tool rules')}</Setting>}
+        {p.cli === 'custom' && <Setting stacked label="Startup command" description="{task} and {model} are replaced.">{text('command', 'my-agent {task}', 'Startup command')}</Setting>}
+        <Setting stacked label="Working directory">{text('cwd', 'Folder of the focused terminal', 'Working directory')}</Setting>
+        <Setting stacked label="Environment variables" description="One NAME=value per line. Stored as plain text, so put keys under Secrets.">
+          <textarea rows={3} key={`${p.id}-${envText(p.env)}`} aria-label="Environment variables" defaultValue={envText(p.env)} onBlur={(e) => { const env = parseEnv(e.target.value); p.env = Object.keys(env).length ? env : undefined; save('profiles'); }} />
+        </Setting>
+        <Secrets p={p} />
+        <Setting stacked label="Avatar color">
+          <div className="picker">{tints.map((c) => <button type="button" key={c} aria-label={c} className={(p.color ?? tints[0]) === c ? 'on swatch-button' : 'swatch-button'} style={{ background: c }} onClick={() => set({ color: c })} />)}</div>
+        </Setting>
+        <Setting stacked label="Command Termix will run"><pre className="output">{agentsApi.commandFor(p) || 'No command set'}</pre></Setting>
+      </details>
+    </aside>
   );
 }
 
@@ -160,8 +138,6 @@ function Editor({ p }: { p: AgentProfile }) {
 function Secrets({ p }: { p: AgentProfile }) {
   const update = (names: string[]) => {
     p.secrets = names;
-    const draft = drafts.get(p.id);
-    if (draft) draft.secrets = names;
     save('profiles');
   };
   const add = (box: HTMLElement) => {
@@ -195,29 +171,43 @@ export function Profiles() {
   };
   const remove = () => confirm('Delete profile?', p.name, () => {
     (p.secrets ?? []).forEach((n) => svc('secretSet', p.id, n, ''));
-    drafts.delete(p.id);
     data.profiles = data.profiles.filter((x) => x !== p);
     save('profiles');
   });
+  const missing = roles.filter((r) => !data.profiles.some((x) => x.role === r.role));
   return (
     <View title="Agent profiles" flush actions={<>
       <Btn onClick={() => add({})}><Icon name="plus" size={13} />New</Btn>
       {p && <Btn onClick={() => add({ ...p, name: `${p.name} copy` })}><Icon name="copy" size={13} />Duplicate</Btn>}
-      {p && <Btn onClick={() => svc('exportJson', `${p.name}.json`, { ...p, secrets: undefined })}>Export</Btn>}
-      <Btn onClick={() => svc<AgentProfile>('importJson').then((x) => { if (x?.name && x.cli) add(x); }).catch(report)}>Import</Btn>
       {p && <Btn danger onClick={remove}><Icon name="trash" size={13} />Delete</Btn>}
     </>}>
-      <div className="profiles">
-        <div className="profile-list">
-          {data.profiles.map((x) => (
-            <button key={x.id} className={x === p ? 'on' : ''} onClick={() => pick(x.id)}>
-              <Avatar p={x} />
-              <span><b className="ellipsis">{x.name}</b><small className="ellipsis">{x.role || x.description || x.cli}</small></span>
-              {drafts.has(x.id) && !same(drafts.get(x.id)!, x) && <i className="unsaved" title="Unsaved changes" />}
-            </button>
-          ))}
+      <div className="agents">
+        <div className="agent-board">
+          <div className="agent-grid">
+            {data.profiles.map((x) => {
+              const [tone, label] = availability(x);
+              const used = workflowsOf(x), can = abilities(x), at = placesOf(x);
+              return (
+                <button type="button" key={x.id} className={`agent-card ${x === p ? 'on' : ''}`} aria-pressed={x === p} onClick={() => pick(x.id)}>
+                  <span className="agent-card-head"><Avatar p={x} size={26} /><span><b className="ellipsis">{x.name}</b><small>{x.cli === 'claude' ? 'Claude Code' : x.cli}{x.role ? ` · ${x.role}` : ''}</small></span></span>
+                  <span className="agent-purpose">{x.description || 'No purpose written yet.'}</span>
+                  <span className="agent-can">{can.length ? can.map((c) => <i key={c}>{c}</i>) : <i>Asks before acting</i>}</span>
+                  <dl className="agent-facts">
+                    <dt>Model</dt><dd><ProviderLogo cli={x.cli} size={12} /><span className="ellipsis">{modelLabel(x)}</span></dd>
+                    <dt>Project</dt><dd>{at.projects.length ? <><i className="project-dot" style={{ background: at.projects[0].color }} /><span className="ellipsis">{at.projects.map((y) => y.name).join(', ')}</span></> : 'Not assigned'}</dd>
+                    <dt>Terminal</dt><dd><span className="ellipsis">{at.terminals.join(', ') || 'None'}</span></dd>
+                  </dl>
+                  <span className="agent-foot"><span className={`dot ${tone}`} />{label}<em className="ellipsis">{used.length ? used.join(', ') : ''}</em></span>
+                </button>
+              );
+            })}
+          </div>
+          {missing.length > 0 && <>
+            <h3>Add a role</h3>
+            <div className="role-row">{missing.map((r) => <button type="button" key={r.role} title={r.purpose} onClick={() => add(fromRole(r))}><Icon name={r.icon} size={14} />{r.role}</button>)}</div>
+          </>}
         </div>
-        {p ? <Editor key={p.id} p={p} /> : <div className="empty">No agent profiles yet.</div>}
+        {p && <Detail key={p.id} p={p} />}
       </div>
     </View>
   );

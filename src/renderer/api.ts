@@ -26,6 +26,7 @@ async function handle(command: string, p: Params): Promise<unknown> {
   let method = command;
   const pair = `${command} ${p.words[0] ?? ''}`;
   if (aliases[pair]) { method = aliases[pair]; p = { ...p, words: p.words.slice(1) }; }
+  if (!store.hasFolders()) throw new Error('Create a project folder in Termix first');
   const surfaceId: string = state.workspaces.some((w) => w.surfaces[p.surface]) ? p.surface : store.focusedSurface().id;
   const w = store.workspace(p.workspace) ?? store.ownerOf(surfaceId)!;
   const text = p.words.join(' ');
@@ -42,11 +43,21 @@ async function handle(command: string, p: Params): Promise<unknown> {
       return made.id;
     }
     case 'map': {
-      const owner = p.session ?? w.projectId;
+      const owner = w.projectId;
       store.saveSession();
       if (p.words[0] === 'show') return svc('mapGet', owner, false);
       if (p.words[0] === 'import') { await svc('mapImport', owner, p.data ?? ''); return 'map updated'; }
-      throw new Error('usage: map show|import [--session ID]');
+      if (p.words[0] === 'note') {
+        const [, part = '', ...rest] = p.words as string[];
+        const kinds = ['observation', 'detail', 'dependency', 'limitation', 'decision', 'attention', 'investigation'];
+        const kind = kinds.includes(rest[0]) ? rest.shift()! : 'observation';
+        const map = await svc<{ nodes: { id: string; label: string }[] }>('mapGet', owner, false);
+        const node = map.nodes.find((n) => n.id === part) ?? map.nodes.find((n) => n.label.toLowerCase() === part.toLowerCase());
+        if (!node || !rest.length) throw new Error('usage: map note <part> [kind] <text>. Parts are named as in "map show".');
+        await svc('mapEdit', owner, { op: 'note', id: node.id, kind, text: rest.join(' '), author: 'claude' });
+        return 'noted';
+      }
+      throw new Error('usage: map show|import|note');
     }
     case 'select-workspace': store.selectWorkspace(w.id); return 'ok';
     case 'close-workspace': await store.closeWorkspace(w.id); return 'ok';

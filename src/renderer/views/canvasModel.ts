@@ -46,7 +46,7 @@ export const builtinTemplates: [string, () => Built][] = [
 export function clone(nodes: CanvasNode[], edges: CanvasEdge[], dx: number, dy: number): Built {
   const ids = new Map(nodes.map((n) => [n.id, uid()]));
   return {
-    nodes: nodes.map((n) => ({ ...n, id: ids.get(n.id)!, x: n.x + dx, y: n.y + dy, parentId: n.parentId && ids.get(n.parentId), surfaceId: undefined })),
+    nodes: nodes.map((n) => ({ ...n, id: ids.get(n.id)!, x: n.x + dx, y: n.y + dy, parentId: n.parentId && ids.get(n.parentId), surfaceId: undefined, status: undefined, message: undefined })),
     edges: edges.filter((e) => ids.has(e.from) && ids.has(e.to)).map((e) => ({ ...e, id: uid(), from: ids.get(e.from)!, to: ids.get(e.to)! })),
   };
 }
@@ -145,10 +145,10 @@ export function toWorkflow(d: Diagram): Workflow {
     return depsOf(e.from, seen);
   });
   return {
-    id: d.id, name: d.name,
+    id: d.id, name: d.name, projectId: d.projectId,
     tasks: runnable.map((n) => ({
       id: n.id, title: n.name, kind: n.command?.trim() ? 'shell' : 'agent', profileId: n.profileId,
-      input: (n.command?.trim() || n.prompt)!, cwd: n.project, deps: [...new Set(depsOf(n.id))], retries: n.retries ?? 0, expect: n.expect, timeoutMin: n.timeoutMin,
+      input: (n.command?.trim() || n.prompt)!, cwd: n.project, deps: [...new Set(depsOf(n.id))], when: n.when, retries: n.retries ?? 0, expect: n.expect, timeoutMin: n.timeoutMin,
     })),
   };
 }
