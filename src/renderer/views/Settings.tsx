@@ -10,10 +10,10 @@ import * as plugins from '../plugins';
 import * as store from '../store';
 import { emit, state, useStore } from '../store';
 import { svc } from '../svc';
-import { Icon, ProviderLogo } from '../ui/icons';
+import { Icon } from '../ui/icons';
 import { Btn, confirm, report } from './common';
 import { Card, Segmented, Select, Setting, TextInput, Toggle } from './controls';
-import { editProfile, envText, parseEnv, setModel } from './Profiles';
+import { envText, parseEnv } from './Profiles';
 
 const set = (patch: Partial<S>) => store.updateSettings(patch);
 const goto = (view: string) => { state.view = view; emit(false); };
@@ -22,7 +22,7 @@ interface Item { section: string; group: string; label: string; description: str
 
 const toggle = (key: 'desktopNotifications' | 'reorderOnNotification' | 'resumeAgents' | 'persistentSessions' | 'historyEnabled', label: string) =>
   () => <Toggle label={label} on={state.settings[key]} change={(v) => set({ [key]: v })} />;
-type NumberKey = 'fontSize' | 'scrollback' | 'historyDays' | 'autoSnapshotMinutes' | 'workflowConcurrency' | 'sidebarWidth';
+type NumberKey = 'fontSize' | 'scrollback' | 'historyDays' | 'autoSnapshotMinutes' | 'sidebarWidth';
 const num = (key: NumberKey, label: string, min: number, max: number) =>
   () => <TextInput type="number" aria-label={label} value={String(state.settings[key])} save={(v) => set({ [key]: Math.min(max, Math.max(min, v.trim() === '' ? state.settings[key] : Number(v))) })} />;
 const text = (key: 'fontFamily' | 'externalEditor' | 'searchUrl', label: string, valid: (v: string) => boolean = (v) => !!v.trim()) =>
@@ -36,14 +36,14 @@ const items: Item[] = [
   item('General', 'Tools', 'External editor', 'Command used to open files, such as code or cursor.', ['externalEditor'], text('externalEditor', 'External editor')),
   item('General', 'Tools', 'Browser search URL', '%s is replaced by what you typed in the address bar.', ['searchUrl'], text('searchUrl', 'Browser search URL', (v) => v.includes('%s'))),
 
-  item('Appearance', 'Theme', 'Theme', 'Match Windows follows your system setting.', ['theme'], () => <Segmented value={state.settings.theme} change={(theme) => set({ theme })} options={[['dark', 'Dark'], ['light', 'Light'], ['system', 'Match Windows']]} />),
-  item('Appearance', 'Theme', 'Accent color', 'Used for focus, selection and primary buttons.', ['accentColor'], () => <AccentPicker />),
+  item('Appearance', 'Theme', 'Theme', '', ['theme'], () => <Segmented value={state.settings.theme} change={(theme) => set({ theme })} options={[['dark', 'Dark'], ['light', 'Light'], ['system', 'Match Windows']]} />),
+  item('Appearance', 'Theme', 'Accent color', '', ['accentColor'], () => <AccentPicker />),
   item('Appearance', 'Layout', 'Sidebar width', 'In pixels. You can also drag its edge.', ['sidebarWidth'], num('sidebarWidth', 'Sidebar width', 180, 420)),
 
-  item('Terminal', 'Shell and text', 'Default shell', 'Used for new terminals and workspaces.', ['defaultShell'], () => <Select label="Default shell" value={state.settings.defaultShell || state.shells[0]?.id || ''} change={(defaultShell) => set({ defaultShell })} options={state.shells.map((sh): [string, string] => [sh.id, sh.name])} />),
-  item('Terminal', 'Shell and text', 'Terminal font', 'A font installed on this computer.', ['fontFamily'], text('fontFamily', 'Terminal font')),
-  item('Terminal', 'Shell and text', 'Font size', 'Between 8 and 32.', ['fontSize'], num('fontSize', 'Font size', 8, 32)),
-  item('Terminal', 'Sessions', 'Scrollback lines', 'How many lines each terminal keeps.', ['scrollback'], num('scrollback', 'Scrollback lines', 100, 100000)),
+  item('Terminal', 'Shell and text', 'Default shell', '', ['defaultShell'], () => <Select label="Default shell" value={state.settings.defaultShell || state.shells[0]?.id || ''} change={(defaultShell) => set({ defaultShell })} options={state.shells.map((sh): [string, string] => [sh.id, sh.name])} />),
+  item('Terminal', 'Shell and text', 'Terminal font', '', ['fontFamily'], text('fontFamily', 'Terminal font')),
+  item('Terminal', 'Shell and text', 'Font size', '', ['fontSize'], num('fontSize', 'Font size', 8, 32)),
+  item('Terminal', 'Sessions', 'Scrollback lines', '', ['scrollback'], num('scrollback', 'Scrollback lines', 100, 100000)),
   flag('Terminal', 'Sessions', 'persistentSessions', 'Keep processes running', 'Terminals opened from now on survive closing the window. They do not survive signing out or restarting Windows.'),
 
   flag('Agents', 'Claude Code', 'resumeAgents', 'Resume sessions after a restart', 'Needs Claude Code to be connected, below.'),
@@ -51,31 +51,26 @@ const items: Item[] = [
   flag('Workspaces', 'Sidebar', 'reorderOnNotification', 'Move notifying workspaces to the top', 'Starred and pinned workspaces stay where they are.'),
   item('Workspaces', 'Snapshots', 'Automatic snapshot interval', 'Minutes between layout checkpoints. 0 turns them off.', ['autoSnapshotMinutes'], num('autoSnapshotMinutes', 'Automatic snapshot interval', 0, 1440)),
 
-  item('Workflow', 'Runs', 'Tasks running at once', 'Between 1 and 10.', ['workflowConcurrency'], num('workflowConcurrency', 'Tasks running at once', 1, 10)),
-
   flag('Privacy & Security', 'Terminal history', 'historyEnabled', 'Save searchable history', 'Terminal output is written to this computer. It may include secrets printed on screen.'),
-  item('Privacy & Security', 'Terminal history', 'Keep history for', 'Days.', ['historyDays'], num('historyDays', 'Keep history for', 1, 3650)),
+  item('Privacy & Security', 'Terminal history', 'Keep history for (days)', '', ['historyDays'], num('historyDays', 'Keep history for', 1, 3650)),
 ];
 
-const sections: [string, string, string][] = [
-  ['General', 'sliders', 'Notifications and external tools.'],
-  ['Appearance', 'palette', 'Theme, color and layout.'],
-  ['Terminal', 'terminal', 'Shells, fonts, sessions and terminal profiles.'],
-  ['AI Models', 'cpu', 'The model each agent profile uses.'],
-  ['Agents', 'bot', 'How Termix works with coding agents.'],
-  ['Workspaces', 'sidebar', 'Ordering and snapshots.'],
-  ['Workflow', 'type-hierarchy', 'How workflows run.'],
-  ['Keyboard Shortcuts', 'keyboard', 'Click a shortcut, then press the new keys.'],
-  ['Integrations', 'plug', 'SSH hosts, plugins and sync.'],
-  ['Privacy & Security', 'shield', 'What is stored, and where.'],
-  ['Advanced', 'wrench', 'Configuration file and session control.'],
+const sections: [string, string][] = [
+  ['General', 'sliders'],
+  ['Appearance', 'palette'],
+  ['Keyboard Shortcuts', 'keyboard'],
+  ['Terminal', 'terminal'],
+  ['Workspaces', 'sidebar'],
+  ['Agents', 'bot'],
+  ['Integrations', 'plug'],
+  ['Privacy & Security', 'shield'],
+  ['Advanced', 'wrench'],
 ];
 
 /** The navigation, in clusters. */
 const clusters: [string, string[]][] = [
   ['Personal', ['General', 'Appearance', 'Keyboard Shortcuts']],
-  ['Workspace', ['Terminal', 'Workspaces', 'Workflow']],
-  ['AI', ['Agents', 'AI Models']],
+  ['Workspace', ['Terminal', 'Workspaces', 'Agents']],
   ['System', ['Integrations', 'Privacy & Security', 'Advanced']],
 ];
 
@@ -90,8 +85,7 @@ const AccentPicker = () => (
 /** Extra search terms for panels that are not single settings. */
 const panels: [string, string, string][] = [
   ['Terminal', 'Terminal profiles', 'shell executable arguments startup environment'],
-  ['AI Models', 'Models', 'claude codex gemini aider model provider'],
-  ['Agents', 'Agent profiles', 'instructions tools permissions'],
+  ['Agents', 'Agent profiles', 'instructions tools permissions model claude'],
   ['Agents', 'Shared memory and terminal messaging', 'amp context connect hooks claude communication'],
   ['Keyboard Shortcuts', 'Keyboard shortcuts', 'keybindings hotkeys keys'],
   ['Integrations', 'SSH hosts', 'remote openssh connect'],
@@ -249,23 +243,6 @@ function Sync() {
   );
 }
 
-function Models() {
-  return (
-    <Card icon="cpu" title="Models" description="Leave a model empty to use the CLI’s default. API keys go under each profile’s secrets, which are encrypted.">
-      {data.profiles.map((p) => (
-        <Setting key={p.id} label={p.name} description={p.cli}>
-          <span className="provider-slot"><ProviderLogo cli={p.cli} size={18} /></span>
-          {p.cli === 'claude'
-            ? <Select label={`Model for ${p.name}`} value={p.model ?? ''} change={(v) => { setModel(p, v); emit(false); }} options={[['', 'Default'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'], ...(p.model && !['opus', 'sonnet', 'haiku'].includes(p.model) ? [[p.model, p.model] as [string, string]] : [])]} />
-            : <TextInput aria-label={`Model for ${p.name}`} placeholder="CLI default" value={p.model ?? ''} save={(v) => { setModel(p, v); emit(false); }} />}
-          <Btn onClick={() => editProfile(p.id)}>Edit</Btn>
-        </Setting>
-      ))}
-      {!data.profiles.length && <p className="hint pad">No agent profiles yet.</p>}
-    </Card>
-  );
-}
-
 /** Whether terminals can share memory and messages, checked against this computer. */
 function SharedContext() {
   const [status, setStatus] = useState<{ hooks: boolean; cli: boolean }>();
@@ -276,12 +253,12 @@ function SharedContext() {
     svc<boolean>('connectHooks').then((hooks) => setStatus((s) => s && { ...s, hooks }), report).finally(() => setBusy(false));
   });
   const link = (ok: boolean | undefined, yes: string, no: string) =>
-    <span className={`link-state ${ok === undefined ? '' : ok ? 'ok' : 'off'}`}><i />{ok === undefined ? 'Checking…' : ok ? yes : no}</span>;
+    <span className="link-state">{ok === undefined ? 'Checking…' : ok ? yes : no}</span>;
   return (
-    <Card icon="plug" title="Shared memory and terminal messaging" description="Built into Termix. Project, session and terminal memory stay in Termix’s own database on this computer.">
-      <Setting label="Project memory" description="Decisions, conventions and discoveries, kept apart per project, session and terminal.">{link(status && true, 'Ready', '')}</Setting>
-      <Setting label="Terminal communication" description="Agents use the termix command to message each other and hand over tasks.">{link(status?.cli, 'Connected', 'termix command not found beside the app')}</Setting>
-      <Setting label="Claude Code" description="With hooks, an agent is given the shared context and new messages without being asked.">
+    <Card icon="plug" title="Shared memory and terminal messaging" description="Memory and messages stay on this computer.">
+      <Setting label="Project memory">{link(status && true, 'Ready', '')}</Setting>
+      <Setting label="Terminal communication">{link(status?.cli, 'Connected', 'termix command not found beside the app')}</Setting>
+      <Setting label="Claude Code" description="Gives agents shared context and new messages automatically.">
         {link(status?.hooks, 'Connected', 'Not connected')}
         {status && !status.hooks && <Btn primary disabled={busy || !status.cli} onClick={connect}>Connect</Btn>}
       </Setting>
@@ -293,8 +270,7 @@ function SharedContext() {
 function extra(section: string, filter: string): ReactNode {
   switch (section) {
     case 'Terminal': return <TerminalProfiles />;
-    case 'AI Models': return <Models />;
-    case 'Agents': return <><SharedContext /><Card icon="bot" title="Agent profiles" description="Identity, model, capabilities and instructions for each agent."><div className="panel-actions"><Btn onClick={() => goto('profiles')}>Manage agent profiles</Btn></div></Card></>;
+    case 'Agents': return <><SharedContext /><Card icon="bot" title="Agent profiles"><div className="panel-actions"><Btn onClick={() => goto('profiles')}>Manage agent profiles</Btn></div></Card></>;
     case 'Keyboard Shortcuts': return <Shortcuts filter={filter} />;
     case 'Integrations': return <><Hosts /><Plugins /><Sync /></>;
     case 'Advanced': return (
@@ -318,7 +294,6 @@ export function SettingsView() {
   const matches = filter ? items.filter((i) => `${i.section} ${i.group} ${i.label} ${i.description}`.toLowerCase().includes(filter)) : items.filter((i) => i.section === current);
   const panelSections = filter ? [...new Set(panels.filter((p) => p.join(' ').toLowerCase().includes(filter)).map((p) => p[0]))] : [current];
   const groups = [...new Set(matches.map((i) => (filter ? `${i.section} · ${i.group}` : i.group)))];
-  const [, icon, about] = sections.find((s) => s[0] === current)!;
   const keys = items.filter((i) => i.section === current).flatMap((i) => i.keys).concat(current === 'Keyboard Shortcuts' ? ['keybindings'] : []);
   const changed = keys.filter((k) => JSON.stringify(state.settings[k]) !== JSON.stringify(defaultSettings[k]));
 
@@ -345,7 +320,7 @@ export function SettingsView() {
               <span className="nav-label">{cluster}</span>
               {names.map((name) => (
                 <button key={name} className={!filter && name === current ? 'on' : ''} aria-current={!filter && name === current ? 'page' : undefined} onClick={() => { current = name; setQuery(''); emit(false); }}>
-                  <Icon name={name === 'Agents' ? 'bot' : sections.find((s) => s[0] === name)![1]} size={15} />{name}
+                  <Icon name={sections.find((s) => s[0] === name)![1]} size={15} />{name}
                 </button>
               ))}
             </div>
@@ -353,18 +328,13 @@ export function SettingsView() {
         </nav>
         <div className="settings-body" key={filter ? 'search' : current}>
           <div className="settings-head">
-            <span className="page-icon"><Icon name={filter ? 'search' : icon} size={20} /></span>
-            <div>
-              <h1>{filter ? `Results for “${query.trim()}”` : current}</h1>
-              <p>{filter ? 'Across every category.' : about}</p>
-            </div>
+            <h1>{filter ? `Results for “${query.trim()}”` : current}</h1>
             <span className="spacer" />
-            <span className="hint">Changes save automatically</span>
             {!filter && keys.length > 0 && <Btn disabled={!changed.length} onClick={() => confirm(`Reset ${current}?`, 'Settings in this category return to their defaults.', () => set(Object.fromEntries(keys.map((k) => [k, defaultSettings[k]]))))}>Reset to defaults</Btn>}
           </div>
           {groups.map((g) => (
             <Card key={g} title={g}>
-              {matches.filter((i) => (filter ? `${i.section} · ${i.group}` : i.group) === g).map((i) => <Setting key={i.label} label={i.label} description={i.description}>{i.control()}</Setting>)}
+              {matches.filter((i) => (filter ? `${i.section} · ${i.group}` : i.group) === g).map((i) => <Setting key={i.label} label={i.label} description={i.description || undefined}>{i.control()}</Setting>)}
             </Card>
           ))}
           {panelSections.map((s) => <div className="settings-extra" key={s}>{extra(s, filter && s === 'Keyboard Shortcuts' && !/key|shortcut/.test(filter) ? filter : '')}</div>)}

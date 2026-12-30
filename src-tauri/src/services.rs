@@ -307,6 +307,7 @@ pub fn svc(app: &App, handle: &tauri::AppHandle, method: &str, a: &[Value]) -> R
             for id in gone.projects.iter().map(|p| &p.id).filter(|id| !now.projects.iter().any(|p| &p.id == *id)) {
                 db().run("DELETE FROM memory WHERE project=?", &[id.clone().into()]);
                 db().run("DELETE FROM messages WHERE project=?", &[id.clone().into()]);
+                db().run("DELETE FROM docs WHERE project=?", &[id.clone().into()]);
             }
             for id in gone.projects.iter().map(|p| &p.id).filter(|id| !now.projects.iter().any(|p| &p.id == *id)) { crate::map::remove(&app.dir, id); }
             Ok(next)
@@ -322,9 +323,10 @@ pub fn svc(app: &App, handle: &tauri::AppHandle, method: &str, a: &[Value]) -> R
         "memoryRemove" => { crate::memory::remove(&db(), text(0), text(1)); changed(app, text(0)); none }
         "messages" => Ok(crate::memory::recent(&db(), text(0), 100).into()),
         "messageSend" => {
-            // project, target, type, text
+            // project, target, type, text, and the terminal it comes from (the user when none)
             let state = app.store.snapshot();
-            let at = crate::memory::Place { project: text(0).into(), session: String::new(), surface: "you".into() };
+            let from = if text(4).is_empty() { "you" } else { text(4) };
+            let at = crate::memory::Place { project: text(0).into(), session: String::new(), surface: from.into() };
             let id = crate::memory::send(&db(), &state, &at, text(1), text(2), text(3), "")?;
             changed(app, text(0));
             Ok(id.into())
@@ -627,7 +629,7 @@ fn take_layer(map: &mut crate::map::Map, layer: crate::map::Generated) {
 
 // ---- shared project memory and terminal messages ----
 
-pub fn is_shared(method: &Value) -> bool { matches!(s(method), "memory" | "msg" | "peers" | "brief" | "code" | "flow") }
+pub fn is_shared(method: &Value) -> bool { matches!(s(method), "memory" | "msg" | "peers" | "brief" | "code" | "flow" | "docs") }
 
 fn changed(app: &App, project: &str) { (app.emit)("memory", vec![project.into()]); }
 
@@ -671,6 +673,20 @@ pub fn shared(app: &App, method: &str, p: &Value) -> R {
             let (out, changed) = crate::flow::command(&db, &at.project, &at.surface, &words, s(&p["data"]))?;
             wrote = changed;
             out
+        }
+        ("docs", _) => {
+            let dir = state.projects.iter().find(|p| p.id == at.project).map(|p| p.dir.clone()).ok_or("No such project")?;
+            if sub == "set" {
+                wrote = true;
+                let path = words.get(1).ok_or("usage: termix docs set PATH [--rev N] TEXT")?;
+                let rev = s(&p["rev"]).parse().ok();
+                format!("documented, revision {}", memory::document(&db, &at, &dir, path, &words.get(2..).unwrap_or_default().join(" "), rev)?).into()
+            } else {
+                let found = memory::documented(&db, &at.project, &dir, &words.join(" "));
+                if json_out { found.into() } else {
+                    lines(found.iter().map(|r| format!("{} (rev {}{})\n  {}", s(&r["path"]), r["time"], if r["stale"] == true { ", OUT OF DATE: the file changed since, read it" } else { "" }, s(&r["text"]))).collect(), "Nothing documented matches.").into()
+                }
+            }
         }
         ("code", _) => code_report(&db, &state, &at.project, sub)?.into(),
         ("brief", _) => memory::brief(&db, &state, &at, &agents).into(),
@@ -728,6 +744,9 @@ pub fn hook_context(app: &App, p: &Value) -> Option<Value> {
         let short: String = text.chars().take(400).collect();
         if !short.trim().is_empty() { let _ = memory::add(&db, &at, "terminal", scope_kind, &short, "Claude Code"); }
     };
+    // A team takes its instructions from its own briefing, not from the agent map.
+    let mine = |v: &Value| v["surface"] == at.surface.as_str();
+    let member = db.get("teams").as_array().is_some_and(|t| t.iter().any(|t| mine(t) || t["agents"].as_array().is_some_and(|a| a.iter().any(mine))));
     // The map follows what agents really do, whether or not they report it.
     let mut flow = crate::flow::load(&db, &at.project);
     let before = serde_json::to_value(&flow).unwrap_or_default();
@@ -756,8 +775,8 @@ pub fn hook_context(app: &App, p: &Value) -> Option<Value> {
         changed(app, &at.project);
     }
     let text = match kind {
-        "SessionStart" => format!("{}{}", memory::brief(&db, &state, &at, &agents), crate::flow::guidance(&flow, &at.surface)),
-        "UserPromptSubmit" => { note("task", s(&event["prompt"])); format!("{}{}", memory::unread_text(&db, &state, &at), crate::flow::guidance(&flow, &at.surface)) }
+        "SessionStart" => format!("{}{}", memory::brief(&db, &state, &at, &agents), if member { String::new() } else { crate::flow::guidance(&flow, &at.surface) }),
+        "UserPromptSubmit" => { note("task", s(&event["prompt"])); format!("{}{}", memory::unread_text(&db, &state, &at), if member { String::new() } else { crate::flow::guidance(&flow, &at.surface) }) }
         "PostToolUse" => {
             let mut text = memory::unread_text(&db, &state, &at);
             let edited = matches!(s(&event["tool_name"]), "Edit" | "Write" | "MultiEdit" | "NotebookEdit");
@@ -774,7 +793,18 @@ pub fn hook_context(app: &App, p: &Value) -> Option<Value> {
             }
             text
         }
-        "Stop" => { note("activity", s(&event["last_assistant_message"])); String::new() }
+        "Stop" => {
+            note("activity", s(&event["last_assistant_message"]));
+            // A workflow agent may not finish while what it changed is undescribed. Asked once per turn.
+            let dir = state.projects.iter().find(|p| p.id == at.project).map(|p| p.dir.clone()).unwrap_or_default();
+            let missing = if member && event["stop_hook_active"] != true { memory::undocumented(&db, &at, &dir) } else { vec![] };
+            if !missing.is_empty() {
+                drop(db);
+                changed(app, &at.project);
+                return Some(json!({"decision": "block", "reason": format!("Before you finish, record in the shared project docs what you changed, one file at a time: termix docs set PATH \"what it does now and why it changed\". Files: {}", missing.join(", "))}));
+            }
+            String::new()
+        }
         _ => return None,
     };
     drop(db);

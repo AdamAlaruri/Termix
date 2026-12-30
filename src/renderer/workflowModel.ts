@@ -1,30 +1,25 @@
 // The Project Workflow as data, free of the DOM: one graph made from the project's sessions, terminals,
-// agents, tasks, messages and code, and where each part of it sits.
-import type { StepState } from './orchestrate';
-
+// agents, messages and code, and where each part of it sits.
 export type Status = 'active' | 'blocked' | 'done' | 'failed' | 'pending' | 'idle';
-export type Kind = 'project' | 'session' | 'terminal' | 'agent' | 'task' | 'group' | 'code';
+export type Kind = 'project' | 'session' | 'terminal' | 'agent' | 'group' | 'code' | 'symbol';
 export interface WNode { id: string; kind: Kind; label: string; detail: string; status: Status; parent?: string; ref?: string }
-/** `depends`: runs after. `message`: one terminal told another. `works`: a terminal's folder is in that part. */
-export interface WEdge { id: string; from: string; to: string; kind: 'depends' | 'message' | 'works'; label: string; live: boolean }
+/** `message`: one terminal told another. `works`: a terminal's folder is in that part. */
+export interface WEdge { id: string; from: string; to: string; kind: 'message' | 'works'; label: string; live: boolean }
 export interface Placed extends WNode { x: number; y: number; depth: number; children: number }
 
 export interface AgentIn { id: string; name: string; status: string; task?: string }
 export interface TerminalIn { id: string; name: string; cwd: string; busy: boolean; agent?: AgentIn & { subs: AgentIn[] } }
-export interface TaskIn { id: string; title: string; state: StepState; session?: string; surface?: string; deps: string[] }
 export interface MessageIn { id: string; sender: string; target: string; type: string; text: string; time: number; status: string }
 export interface CodeIn { id: string; label: string; kind: string; detail: string; parent?: string | null; status: string; hidden: boolean }
 export interface Input {
   project: { id: string; name: string; dir: string };
   sessions: { id: string; name: string; terminals: TerminalIn[] }[];
-  tasks: TaskIn[];
   messages: MessageIn[];
   code: CodeIn[];
   now: number;
 }
 
 const agentStatus = (s: string): Status => (s === 'Working' ? 'active' : s === 'Waiting' || s === 'Needs Attention' ? 'blocked' : s === 'Completed' ? 'done' : s === 'Failed' ? 'failed' : 'idle');
-export const taskStatus: Record<StepState, Status> = { draft: 'pending', pending: 'pending', queued: 'pending', blocked: 'blocked', running: 'active', succeeded: 'done', failed: 'failed', cancelled: 'failed', skipped: 'idle' };
 /** What a folded branch shows: the most urgent thing inside it. */
 const URGENCY: Status[] = ['failed', 'blocked', 'active', 'pending', 'done', 'idle'];
 const clean = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
@@ -44,18 +39,9 @@ export function build(input: Input): { nodes: WNode[]; edges: WEdge[] } {
         const a = t.agent;
         add({ id: `a:${t.id}`, kind: 'agent', label: a.name, detail: a.status, status: agentStatus(a.status), parent: `t:${t.id}`, ref: t.id });
         for (const sub of a.subs) add({ id: `a:${sub.id}`, kind: 'agent', label: sub.name, detail: sub.task || sub.status, status: agentStatus(sub.status), parent: `a:${t.id}`, ref: t.id });
-        if (a.task && !input.tasks.some((k) => k.surface === t.id)) add({ id: `now:${t.id}`, kind: 'task', label: a.task, detail: 'Current request', status: agentStatus(a.status), parent: `a:${t.id}`, ref: t.id });
       }
     }
   }
-
-  const loose = input.tasks.filter((k) => !has.has(`t:${k.surface}`) && !has.has(`s:${k.session}`));
-  if (loose.length) add({ id: 'g:tasks', kind: 'group', label: 'Project tasks', detail: `${loose.length} not tied to a session`, status: 'idle', parent: 'project' });
-  for (const k of input.tasks) {
-    const parent = has.has(`a:${k.surface}`) ? `a:${k.surface}` : has.has(`t:${k.surface}`) ? `t:${k.surface}` : has.has(`s:${k.session}`) ? `s:${k.session}` : 'g:tasks';
-    add({ id: `k:${k.id}`, kind: 'task', label: k.title, detail: k.state === 'draft' ? 'Not started' : k.state, status: taskStatus[k.state], parent, ref: k.id });
-  }
-  for (const k of input.tasks) for (const d of k.deps) if (has.has(`k:${d}`)) edges.push({ id: `dep:${d}>${k.id}`, from: `k:${d}`, to: `k:${k.id}`, kind: 'depends', label: 'then', live: k.state === 'running' });
 
   if (code.length) {
     add({ id: 'g:code', kind: 'group', label: 'Codebase', detail: `${code.filter((c) => c.kind === 'component').length} parts`, status: 'idle', parent: 'project' });

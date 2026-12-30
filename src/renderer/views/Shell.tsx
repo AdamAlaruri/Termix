@@ -14,7 +14,6 @@ import { Orchestration } from './Orchestration';
 import { Codebase } from './Codebase';
 import { Workflow } from './Workflow';
 import { Icon } from '../ui/icons';
-import { dock } from '../team';
 
 export const views: Record<string, () => React.ReactNode> = {
   codebase: Codebase, builder: Orchestration, map: Workflow, dashboard: Dashboard, terminals: Terminals, resources: Resources, network: Network,
@@ -32,7 +31,7 @@ export function Rail() {
   return (
     <nav className="rail">
       {sections.map(([name, icon, items]) => (
-        <button key={name} title={name} className={items.some((i) => i[0] === state.view) ? 'on' : ''} onClick={() => { dock.on = false; show(items[0][0]); }}>
+        <button key={name} title={name} className={items.some((i) => i[0] === state.view) ? 'on' : ''} onClick={() => { show(items[0][0]); }}>
           <Icon name={icon} size={19} />
         </button>
       ))}

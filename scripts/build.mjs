@@ -7,10 +7,8 @@ fs.mkdirSync('dist', { recursive: true });
 const node = { bundle: true, platform: 'node', format: 'cjs', target: 'node22', logLevel: 'warning' };
 await Promise.all([
   esbuild.build({ ...node, entryPoints: ['src/renderer/layout.ts'], outfile: 'dist/layout.js' }),
-  esbuild.build({ ...node, entryPoints: ['src/renderer/orchestrate.ts'], outfile: 'dist/orchestrate.js' }),
   esbuild.build({ ...node, entryPoints: ['src/renderer/workflowModel.ts'], outfile: 'dist/workflowModel.js' }),
   esbuild.build({ ...node, entryPoints: ['src/renderer/codeModel.ts'], outfile: 'dist/codeModel.js' }),
-  esbuild.build({ ...node, entryPoints: ['src/renderer/views/canvasModel.ts'], outfile: 'dist/canvasModel.js' }),
   esbuild.build({
     entryPoints: ['src/renderer/main.tsx'], outfile: 'dist/renderer.js', bundle: true, platform: 'browser',
     format: 'iife', jsx: 'automatic', minify: true, define: { 'process.env.NODE_ENV': '"production"' }, logLevel: 'warning',

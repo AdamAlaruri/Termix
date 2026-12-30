@@ -5,6 +5,7 @@ import { data } from './data';
 import * as store from './store';
 import { emit, state } from './store';
 import { terminals } from './terminals';
+import * as team from './team';
 import { webviews } from './webviews';
 import { svc } from './svc';
 
@@ -125,6 +126,7 @@ async function handle(command: string, p: Params): Promise<unknown> {
       return webviews.get(id)!.executeJavaScript(p.words.slice(1).join(' '));
     }
     case 'claude-hook': return surfaceId === p.surface ? agentsApi.claudeHook(surfaceId, p.event ?? {}) : null;
+    case 'team': return team.command(p.surface, p.words, p.data);
     case 'agent': {
       const [sub, ...rest] = p.words;
       const rows = () => [...agentsApi.agents.values()].map((a) => ({ id: a.id, name: a.name, status: a.status, source: a.source, task: a.task ?? '' }));

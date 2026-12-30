@@ -1,10 +1,8 @@
 // Project Workflow: the one read-only map of a project. Code and its documentation, sessions, terminals,
-// agents and their tasks are drawn from live data. Claude and the agents change it; nothing here edits it.
+// agents are drawn from live data. Claude and the agents change it; nothing here edits it.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as agentsApi from '../agents';
 import { data } from '../data';
-import { stateOf, StepState } from '../orchestrate';
-import { labels, latest, plansOf, stepsOf, tasksOf } from '../plans';
 import * as store from '../store';
 import { emit, MenuItem, state, useStore } from '../store';
 import { svc } from '../svc';
@@ -19,7 +17,7 @@ interface Code { nodes: MapNode[]; edges: MapEdge[]; busy: boolean; aiAt?: numbe
 interface Memory { id: string; scope: string; owner: string; kind: string; text: string; author: string; time: number }
 type Side = 'details' | 'agents' | 'activity';
 
-const icons: Record<Kind, string> = { project: 'folder', session: 'layers', terminal: 'terminal', agent: 'bot', task: 'pulse', group: 'group-by-ref-type', code: 'code' };
+const icons: Record<Kind, string> = { project: 'folder', session: 'layers', terminal: 'terminal', agent: 'bot', symbol: 'code', group: 'group-by-ref-type', code: 'code' };
 /** Folded branches per project. The codebase starts folded: the work is what changes. */
 const folds = new Map<string, Set<string>>();
 const fitted = new Set<string>();
@@ -68,16 +66,6 @@ export function Workflow() {
 
   // ---- the graph ----
   const sessions = store.sessionsOf(project.id);
-  const done = new Set(messages.filter((m) => m.status === 'done').map((m) => m.id));
-  const planTasks = plansOf(project.id).flatMap((p) => {
-    const steps = stepsOf(p), run = latest(p);
-    return tasksOf(p).map((n) => {
-      const step = steps.find((s) => s.id === n.id)!;
-      // A task handed to a terminal is finished when that terminal says so.
-      const s: StepState = n.message && done.has(n.message) ? 'succeeded' : n.message && !run?.tasks[n.id] ? 'running' : stateOf(step, steps, run?.tasks);
-      return { plan: p, node: n, id: n.id, title: n.name, state: s, session: n.session, surface: n.surfaceId, deps: step.deps };
-    });
-  });
   const agents = [...agentsApi.agents.values()];
   const graph = build({
     project,
@@ -92,7 +80,6 @@ export function Workflow() {
         };
       }),
     })),
-    tasks: planTasks,
     messages,
     code: code?.nodes ?? [],
     now: Date.now(),
@@ -107,8 +94,6 @@ export function Workflow() {
     .filter((e) => e.kind !== 'works' || (near && near.has(e.from) && near.has(e.to)))
     .map((e) => ({ e, a: shown(e.from), b: shown(e.to) }))
     .filter((x): x is { e: WEdge; a: Placed; b: Placed } => !!x.a && !!x.b && x.a !== x.b);
-  const counts = graph.nodes.filter((n) => n.kind === 'task').reduce<Record<string, number>>((all, n) => ({ ...all, [n.status]: (all[n.status] ?? 0) + 1 }), {});
-
   // ---- view ----
   const fit = () => { const next = fitTo(ref.current, board.width, board.height); if (next) setCamera(next); };
   useEffect(() => {
@@ -141,12 +126,6 @@ export function Workflow() {
 
   return (
     <View flush title="Project Workflow" actions={<>
-      <span className="wf-summary">
-        {counts.active > 0 && <span className="s-active"><i />{counts.active} active</span>}
-        {counts.blocked > 0 && <span className="s-blocked"><i />{counts.blocked} blocked</span>}
-        {counts.pending > 0 && <span className="s-pending"><i />{counts.pending} pending</span>}
-        {counts.done > 0 && <span className="s-done"><i />{counts.done} done</span>}
-      </span>
       <span className="doc-status" title="The map updates itself from the project and its agents"><Icon name="claude" size={12} />
         {code?.busy ? 'Claude is documenting…' : code?.aiAt ? `Documented ${clock(code.aiAt)}` : 'Updates automatically'}</span>
       <Btn onClick={fit} title="Fit everything on screen"><Icon name="zoom" size={14} />Fit</Btn>
@@ -169,7 +148,6 @@ export function Workflow() {
               <button type="button" className="wf-body" onClick={() => pick(n.id)} onDoubleClick={() => open(n)} onContextMenu={(e) => menu(e, nodeMenu(n))}>
                 <span className="wf-icon"><Icon name={n.kind === 'agent' && /claude/i.test(n.label) ? 'claude' : icons[n.kind]} size={14} /></span>
                 <span className="wf-text"><b className="ellipsis">{n.label}</b><small className="ellipsis">{n.detail}</small></span>
-                <i className="wf-dot" aria-label={n.status} />
               </button>
               {n.children > 0 && n.kind !== 'project' && (
                 <button type="button" className="wf-fold" aria-expanded={!folded.has(n.id)} aria-label={`${folded.has(n.id) ? 'Expand' : 'Collapse'} ${n.label}`} onClick={() => fold(n.id)}>
@@ -182,16 +160,14 @@ export function Workflow() {
 
         <aside className="wf-side">
           <Tabs label="Panel" value={side} change={setSide} options={[['agents', 'Agents', agents.length], ['details', 'Details'], ['activity', 'Activity']]} />
-          {side === 'agents' && <Agents tasks={planTasks} />}
+          {side === 'agents' && <Agents />}
           {side === 'activity' && <Activity project={project.id} messages={messages} history={code?.history ?? []} />}
-          {side === 'details' && <Details node={picked ? at.get(picked) : undefined} code={code} tasks={planTasks} memory={memory} messages={messages} pick={pick} open={open} />}
+          {side === 'details' && <Details node={picked ? at.get(picked) : undefined} code={code} memory={memory} messages={messages} pick={pick} open={open} />}
         </aside>
       </div>
     </View>
   );
 }
-
-type PlanTask = { id: string; title: string; state: StepState; surface?: string; deps: string[]; node: { prompt?: string; command?: string; profileId?: string }; plan: { id: string } };
 
 const who = (id: string) => {
   if (id === 'you') return 'You';
@@ -202,31 +178,22 @@ const who = (id: string) => {
 };
 
 /** Every agent at work in this project, and what it is doing now. */
-function Agents({ tasks }: { tasks: PlanTask[] }) {
+function Agents() {
   const here = new Set(store.sessionsOf(store.activeProject().id).flatMap((w) => Object.keys(w.surfaces)));
   const live = [...agentsApi.agents.values()].filter((a) => here.has(a.surfaceId));
-  const background = tasks.filter((t) => t.state === 'running' && !t.surface);
   return (
     <div className="wf-pane">
       {live.map((a) => (
-        <button type="button" key={a.id} className={`live-card st-${a.status === 'Working' ? 'running' : a.status === 'Failed' ? 'failed' : a.status === 'Needs Attention' || a.status === 'Waiting' ? 'blocked' : 'pending'}`} onClick={() => store.selectSurface(a.surfaceId)}>
+        <button type="button" key={a.id} className="live-card" onClick={() => store.selectSurface(a.surfaceId)}>
           <span className="live-head">
             <span className="live-icon"><Icon name={/claude/i.test(a.name) ? 'claude' : 'bot'} size={14} /></span>
             <span className="live-who"><b className="ellipsis">{a.name}</b><small className="ellipsis">{a.parentId ? 'Subagent' : who(a.surfaceId)}</small></span>
-            <span className="state"><i />{a.status}</span>
+            <span className="state">{a.status}</span>
           </span>
           <span className="live-activity">{a.activity ?? a.task ?? 'No activity reported yet'}</span>
         </button>
       ))}
-      {background.map((t) => (
-        <div key={t.id} className="live-card st-running">
-          <span className="live-head"><span className="live-icon"><Icon name="claude" size={14} /></span>
-            <span className="live-who"><b className="ellipsis">{data.profiles.find((p) => p.id === t.node.profileId)?.name ?? 'Background agent'}</b><small>Headless run</small></span>
-            <span className="state"><i />{labels[t.state]}</span></span>
-          <span className="live-activity">{t.title}</span>
-        </div>
-      ))}
-      {!live.length && !background.length && <p className="map-detail">No agents are working in this project. They appear here as soon as one starts in a terminal or a workflow runs.</p>}
+      {!live.length && <p className="map-detail">No agents are working in this project. They appear here as soon as one starts in a terminal or a workflow starts one.</p>}
     </div>
   );
 }
@@ -246,13 +213,11 @@ function Activity({ project, messages, history }: { project: string; messages: M
 }
 
 /** What is known about the part that was clicked. Read only. */
-function Details({ node, code, tasks, memory, messages, pick, open }: {
-  node?: Placed; code: Code | null; tasks: PlanTask[]; memory: Memory[]; messages: MessageIn[]; pick: (id: string) => void; open: (n: Placed) => void;
+function Details({ node, code, memory, messages, pick, open }: {
+  node?: Placed; code: Code | null; memory: Memory[]; messages: MessageIn[]; pick: (id: string) => void; open: (n: Placed) => void;
 }) {
   if (!node) return <div className="wf-pane"><p className="map-detail">Click anything on the map to see what it is doing and what it is connected to.</p></div>;
   const part = node.kind === 'code' ? code?.nodes.find((c) => c.id === node.ref) : undefined;
-  const task = node.kind === 'task' ? tasks.find((t) => `k:${t.id}` === node.id) : undefined;
-  const output = task && data.runs.find((r) => r.workflowId === task.plan.id)?.tasks[task.id]?.output;
   const terminal = node.kind === 'terminal' || node.kind === 'agent';
   const own = memory.filter((m) => m.owner === node.ref && (terminal ? m.scope === 'terminal' : m.scope === 'session'));
   const traffic = messages.filter((m) => (terminal ? m.sender === node.ref || m.target === node.ref : m.target === `session:${node.ref}`)).slice(0, 8);
@@ -260,7 +225,7 @@ function Details({ node, code, tasks, memory, messages, pick, open }: {
   return (
     <div className="wf-pane">
       <h2>{node.label}</h2>
-      <p className="map-detail">{node.kind} · {task ? labels[task.state] : node.detail}</p>
+      <p className="map-detail">{node.kind} · {node.detail}</p>
       {(terminal || node.kind === 'session') && <Btn onClick={() => open(node)}>{terminal ? 'Go to terminal' : 'Open session'}</Btn>}
       {(node.id === 'g:code' || node.kind === 'project') && <Btn onClick={() => { state.view = 'codebase'; emit(); }}>Open Codebase documentation</Btn>}
       {part && <>
@@ -269,11 +234,6 @@ function Details({ node, code, tasks, memory, messages, pick, open }: {
         {linked.length > 0 && <><h3>Connected to</h3>{linked.map(({ e, other }) => other && (
           <button type="button" className="map-rel" key={e.id} onClick={() => pick(`m:${other.id}`)}><span className="ellipsis">{other.label}</span><small>{e.label}</small></button>
         ))}</>}
-      </>}
-      {task && <>
-        {(task.node.prompt ?? task.node.command) && <p>{task.node.prompt ?? task.node.command}</p>}
-        {task.deps.length > 0 && <><h3>Depends on</h3>{task.deps.map((id) => <button type="button" className="map-rel" key={id} onClick={() => pick(`k:${id}`)}><span className="ellipsis">{tasks.find((t) => t.id === id)?.title}</span></button>)}</>}
-        {output && <><h3>Output</h3><pre className="output">{output}</pre></>}
       </>}
       {own.length > 0 && <><h3>Memory</h3>{own.map((m) => <div className="map-note" key={m.id}><span><b>{m.kind}</b> · {clock(m.time)}</span><p>{m.text}</p></div>)}</>}
       {(terminal || node.kind === 'session') && traffic.length > 0 && <><h3>Messages</h3>{traffic.map((m) => <div className="map-change" key={m.id}><span>{who(m.sender)} → {who(m.target)} · {m.type} · {clock(m.time)}</span><p>{m.text}</p></div>)}</>}

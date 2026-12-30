@@ -247,13 +247,6 @@ export interface WorkflowTask {
 
 export interface Workflow { id: string; name: string; /** Whose memory its agents read and add to. */ projectId?: string; tasks: WorkflowTask[] }
 
-/** The orchestrator of one workflow: what it was asked, what it did, and the plan awaiting approval. */
-export interface Orchestration {
-  objective: string;
-  log: { time: number; text: string }[];
-  proposal?: import('../renderer/orchestrate').Plan;
-}
-
 export type TaskStatus = 'pending' | 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped';
 export interface TaskRun { id: string; status: TaskStatus; attempts: number; started?: number; ended?: number; exitCode?: number; output: string }
 export interface WorkflowRun {
@@ -311,7 +304,6 @@ export interface Diagram {
   /** A drawing in Agentic Workflows: what the user wants, not something that runs. */
   design?: boolean;
   sessionId?: string;
-  orchestrator?: Orchestration;
   /** A run in real terminals: the session holding them, and what each finished task reported. */
   team?: { session: string; on: boolean; results: Record<string, string> }; id: string; name: string; nodes: CanvasNode[]; edges: CanvasEdge[]; pan: { x: number; y: number }; zoom: number }
 

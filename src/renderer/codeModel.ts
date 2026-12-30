@@ -20,7 +20,7 @@ export function codeTree(name: string, files: CodeFile[]): WNode[] {
   for (const [dir, count] of [...dirs].sort((a, b) => a[0].localeCompare(b[0]))) nodes.push({ id: dir, kind: 'group', label: leaf(dir), detail: `${count} file${count === 1 ? '' : 's'}`, status: 'idle', parent: parent(dir), ref: dir });
   for (const f of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
     nodes.push({ id: f.path, kind: 'code', label: leaf(f.path), detail: f.lines ? `${f.lines} line${f.lines === 1 ? '' : 's'}` : 'not source', status: 'idle', parent: parent(f.path), ref: f.path });
-    for (const s of f.symbols) nodes.push({ id: `${f.path}#${s.name}:${s.line}`, kind: 'task', label: s.name, detail: `${s.kind} · line ${s.line}`, status: 'idle', parent: f.path, ref: f.path });
+    for (const s of f.symbols) nodes.push({ id: `${f.path}#${s.name}:${s.line}`, kind: 'symbol', label: s.name, detail: `${s.kind} · line ${s.line}`, status: 'idle', parent: f.path, ref: f.path });
   }
   return nodes;
 }

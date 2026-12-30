@@ -1,5 +1,4 @@
 // Dashboard, terminal table and communication network.
-import { workflowTab } from '../plans';
 import { Icon } from '../ui/icons';
 import { useEffect, useMemo, useState } from 'react';
 import type { Agent } from '../../shared/types';
@@ -230,7 +229,7 @@ export function Dashboard() {
           <section>
             <Head title="Workflow progress" />
             {runs.map(({ r, done, total: n, project }) => (
-              <button type="button" key={r.id} className="dash-run" style={tint(project?.color)} onClick={() => { if (project) enter(project.id)(); workflowTab.value = 'saved'; show('builder'); }}>
+              <button type="button" key={r.id} className="dash-run" style={tint(project?.color)} onClick={() => { if (project) enter(project.id)(); show('builder'); }}>
                 <span className="ellipsis">{r.name}</span><small>{done}/{n} · {r.status}</small>
                 <span className="bar"><i style={{ width: `${n ? (done / n) * 100 : 0}%` }} /></span>
               </button>

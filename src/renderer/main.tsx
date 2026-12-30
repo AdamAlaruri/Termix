@@ -17,8 +17,7 @@ import { commandFor } from './keys';
 import * as store from './store';
 import { emit, state, useStore } from './store';
 import * as terminals from './terminals';
-import { dock, watchTeams } from './team';
-import { WorkflowDock } from './views/Orchestration';
+import { watchTeams } from './team';
 import { Header } from './ui/Header';
 import { Overlays } from './ui/Overlays';
 import { Sidebar } from './ui/Sidebar';
@@ -54,7 +53,6 @@ function App() {
         {!blank && <Rail />}
         {!blank && state.sidebarVisible && (state.view === 'workspace' || state.view === 'map') && <Boundary name="sidebar"><Sidebar /></Boundary>}
         <main>
-          {!blank && dock.on && state.view === 'workspace' && <WorkflowDock />}
           {!blank && <Boundary name="terminals"><Stage /></Boundary>}
           {blank && state.view !== 'settings' ? <Welcome /> : <Boundary name={state.view} key={state.view}><ViewHost /></Boundary>}
         </main>

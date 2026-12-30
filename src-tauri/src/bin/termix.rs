@@ -36,6 +36,12 @@ const HELP: &str = "termix <command> [options]
   msg send --to ID|all|session:NAME [--type info|discovery|done|blocker|request|task] TEXT
   msg [inbox]                         msg done ID [RESULT]
   code [PATH]                         what a file declares, imports and who uses it
+  docs [WORDS|PATH]                   what the project's agents recorded about files, out-of-date ones marked
+  docs set PATH [--rev N] TEXT        record what a file does now (--rev to replace another terminal's entry)
+  team                                the agentic workflow of this project: agents, tasks, state
+  team plan                           the orchestrator records its execution plan (text on stdin)
+  team spawn ID TASK                  the orchestrator opens a terminal for an agent and gives it a task
+  team wait [SECONDS]                 wait for new messages (default 100)
   claude-hook                         (reads a Claude Code hook event on stdin)
   hooks setup                         add Claude Code hooks to ~/.claude/settings.json
 
@@ -103,6 +109,22 @@ fn run() -> Result<(), String> {
         let mut input = String::new();
         std::io::stdin().read_to_string(&mut input).map_err(|e| e.to_string())?;
         params.insert("data".into(), input.into());
+    }
+    if command == "team" && params["words"][0] == "plan" && params["words"].as_array().is_some_and(|w| w.len() == 1) {
+        let mut input = String::new();
+        std::io::stdin().read_to_string(&mut input).map_err(|e| e.to_string())?;
+        params.insert("data".into(), input.into());
+    }
+    if command == "team" && params["words"][0] == "wait" {
+        let seconds: u64 = params["words"][1].as_str().and_then(|x| x.parse().ok()).unwrap_or(100);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds.min(3600));
+        params.insert("words".into(), json!(["inbox"]));
+        loop {
+            let out = request("msg", Value::Object(params.clone()))?;
+            if out.as_str().is_some_and(|t| t != "No messages.") { println!("{}", out.as_str().unwrap()); return Ok(()); }
+            if std::time::Instant::now() >= until { println!("No new messages yet; run termix team wait again."); return Ok(()); }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
     }
     if command == "claude-hook" {
         if var("TERMIX_SURFACE_ID").is_err() { return Ok(()); }

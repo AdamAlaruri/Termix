@@ -127,7 +127,7 @@ function Row({ w, label }: { w: Workspace; label?: string }) {
         {count > 0 && <span className="badge">{count}</span>}
         {w.pinned && <Icon name="pin" size={12} />}
         <span className="ellipsis">{label ?? store.workspaceTitle(w)}</span>
-        {(agent || agentState) && <span className={`row-dot ${agentState === 'Needs input' ? 'waiting' : ''}`} title={`${agent ?? 'Claude Code'} · ${agentState ?? 'Running'}`}>{/claude/i.test(agent ?? 'Claude') && <Icon name="claude" size={11} />}</span>}
+        {(agent || agentState) && <small className="row-state">{agentState ?? 'Running'}</small>}
         <button
           className={`row-star ${w.starred ? 'on' : ''}`} title={w.starred ? 'Remove from Starred' : 'Add to Starred'} aria-pressed={!!w.starred}
           onClick={(e) => { e.stopPropagation(); store.toggleStar(w.id); }} onDoubleClick={(e) => e.stopPropagation()}

@@ -17,7 +17,8 @@ CREATE INDEX IF NOT EXISTS memory_project ON memory(project, scope, time);
 CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, project TEXT, sender TEXT, target TEXT, type TEXT, text TEXT, time INTEGER, status TEXT, reply TEXT);
 CREATE INDEX IF NOT EXISTS messages_project ON messages(project, time);
 CREATE TABLE IF NOT EXISTS message_reads (message TEXT, surface TEXT, PRIMARY KEY (message, surface));
-CREATE TABLE IF NOT EXISTS edits (project TEXT, surface TEXT, path TEXT, time INTEGER, PRIMARY KEY (project, surface, path));";
+CREATE TABLE IF NOT EXISTS edits (project TEXT, surface TEXT, path TEXT, time INTEGER, PRIMARY KEY (project, surface, path));
+CREATE TABLE IF NOT EXISTS docs (project TEXT, path TEXT, text TEXT, hash TEXT, author TEXT, time INTEGER, PRIMARY KEY (project, path));";
 
 /// Two terminals changing one file this close together may be overwriting each other.
 const CONFLICT_MS: i64 = 30 * 60 * 1000;
@@ -32,6 +33,57 @@ pub fn touched(db: &Db, state: &State, at: &Place, path: &str) -> Option<String>
         format!("{} ({id})", title(state, id))
     }).collect();
     (!others.is_empty()).then(|| format!("Possible conflict: {path} was also changed in the last 30 minutes by {}. Read the file again before editing further, and coordinate with termix msg send.", others.join(", ")))
+}
+
+/// What the file holds right now; None when it is not there.
+fn fingerprint(dir: &str, path: &str) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::fs::read(std::path::Path::new(dir).join(path)).ok()?.hash(&mut h);
+    Some(format!("{:x}", h.finish()))
+}
+
+/// The project's one description of a file, tied to the content it describes. Replacing what another terminal
+/// wrote needs its revision, so nobody overwrites a note they have not read.
+pub fn document(db: &Db, at: &Place, dir: &str, path: &str, text: &str, rev: Option<i64>) -> Result<i64, String> {
+    let path = path.replace('\\', "/");
+    let path = path.trim_start_matches("./");
+    let text = clip(text);
+    if text.is_empty() { return Err("Say what the file does".into()); }
+    if path.split('/').any(|p| p == "..") || std::path::Path::new(path).is_absolute() { return Err("Use a path inside the project".into()); }
+    let hash = fingerprint(dir, path).ok_or("No such file in this project")?;
+    let old = db.rows("SELECT author, time, text FROM docs WHERE project=? AND path=?", &[at.project.clone().into(), path.into()]);
+    if let Some(time) = old[0]["time"].as_i64() {
+        if old[0]["author"] != at.surface.as_str() && rev != Some(time) {
+            return Err(format!("Another terminal documented {path}. Merge your change with it and send again with --rev {time}:\n{}", old[0]["text"].as_str().unwrap_or_default()));
+        }
+    }
+    let time = (now() as i64).max(old[0]["time"].as_i64().unwrap_or(0) + 1);
+    db.run("INSERT OR REPLACE INTO docs(project,path,text,hash,author,time) VALUES(?,?,?,?,?,?)",
+        &[at.project.clone().into(), path.into(), text.into(), hash.into(), at.surface.clone().into(), time.into()]);
+    Ok(time)
+}
+
+/// Entries whose path or text holds `query` (all for an empty one), saying which no longer match their file.
+pub fn documented(db: &Db, project: &str, dir: &str, query: &str) -> Vec<Value> {
+    let like = format!("%{}%", query.replace(['%', '_'], " "));
+    let like = if query.is_empty() { "%".to_string() } else { like };
+    db.rows("SELECT * FROM docs WHERE project=? AND (path LIKE ? OR text LIKE ?) ORDER BY time DESC LIMIT 100", &[project.into(), like.clone().into(), like.into()])
+        .as_array().into_iter().flatten().map(|r| {
+            let mut r = r.clone();
+            r["stale"] = (fingerprint(dir, r["path"].as_str().unwrap_or_default()).as_deref() != r["hash"].as_str()).into();
+            r
+        }).collect()
+}
+
+/// Files this terminal changed whose description does not match them yet.
+pub fn undocumented(db: &Db, at: &Place, dir: &str) -> Vec<String> {
+    db.rows("SELECT e.path, d.hash FROM edits e LEFT JOIN docs d ON d.project=e.project AND d.path=e.path WHERE e.project=? AND e.surface=? ORDER BY e.time DESC LIMIT 40", &[at.project.clone().into(), at.surface.clone().into()])
+        .as_array().into_iter().flatten().filter_map(|r| {
+            let path = r["path"].as_str()?;
+            let hash = fingerprint(dir, path)?;
+            (r["hash"].as_str() != Some(hash.as_str())).then(|| path.to_string())
+        }).collect()
 }
 
 /// Recent file changes, newest first, with who made them.
@@ -136,7 +188,7 @@ pub fn done(db: &Db, state: &State, at: &Place, id: &str, text: &str) -> Result<
 }
 
 pub fn recent(db: &Db, project: &str, limit: i64) -> Vec<Value> {
-    db.rows("SELECT * FROM messages WHERE project=? ORDER BY time DESC LIMIT ?", &[project.into(), limit.into()]).as_array().cloned().unwrap_or_default()
+    db.rows("SELECT m.*, EXISTS(SELECT 1 FROM message_reads r WHERE r.message=m.id AND r.surface=m.target) AS seen FROM messages m WHERE project=? ORDER BY time DESC LIMIT ?", &[project.into(), limit.into()]).as_array().cloned().unwrap_or_default()
 }
 
 fn title(state: &State, surface: &str) -> String {
@@ -243,6 +295,23 @@ mod tests {
         let seen = brief(&db, &state, &b, &Default::default());
         assert!(seen.contains("Use SQLite") && seen.contains("task: second"), "{seen}");
         assert!(!seen.contains("Ship the API"), "another session's notes stay there: {seen}");
+    }
+
+    #[test]
+    fn a_description_follows_its_file_and_is_not_overwritten_blind() {
+        let (db, state, a, b) = world();
+        let dir = state.projects[0].dir.clone();
+        std::fs::write(std::path::Path::new(&dir).join("x.rs"), "one").unwrap();
+        touched(&db, &state, &a, "x.rs");
+        assert_eq!(undocumented(&db, &a, &dir), ["x.rs"]);
+        let rev = document(&db, &a, &dir, "x.rs", "Holds one", None).unwrap();
+        assert!(undocumented(&db, &a, &dir).is_empty());
+        assert!(document(&db, &b, &dir, "x.rs", "Mine", None).is_err());
+        std::fs::write(std::path::Path::new(&dir).join("x.rs"), "two").unwrap();
+        assert_eq!(documented(&db, "p", &dir, "x.rs")[0]["stale"], true);
+        document(&db, &b, &dir, "x.rs", "Holds two", Some(rev)).unwrap();
+        assert_eq!(documented(&db, "p", &dir, "two")[0]["stale"], false);
+        assert!(document(&db, &a, &dir, "../x", "no", None).is_err());
     }
 
     #[test]

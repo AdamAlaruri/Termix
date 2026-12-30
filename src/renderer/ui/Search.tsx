@@ -8,7 +8,7 @@ import { keysFor } from '../keys';
 import { pluginCommands } from '../plugins';
 import * as store from '../store';
 import { emit, state } from '../store';
-import { openPlan } from '../plans';
+import { openTeam } from '../views/Orchestration';
 import { editProfile } from '../views/Profiles';
 import { openHost, openProfile, openSetting, settingsIndex } from '../views/Settings';
 import { Icon } from './icons';
@@ -105,7 +105,7 @@ function entriesFor(projectCommands: { name: string; command: string }[], cwd?: 
       { category: 'Agents', icon: p.cli === 'claude' ? 'claude' : p.icon ?? 'bot', title: `Start ${p.name}`, hint: p.cli, keywords: `${p.description} ${p.role ?? ''}`, run: () => { agentsApi.launch(p.id); } },
       { category: 'Agents', icon: 'sliders', title: `Edit ${p.name}`, hint: 'Profile', run: () => editProfile(p.id) },
     ]),
-    ...data.diagrams.map((d): Entry => ({ category: 'Workflows', icon: 'type-hierarchy', title: d.name, hint: `${d.nodes.length} tasks`, run: () => openPlan(d.id) })),
+    ...data.teams.map((t): Entry => ({ category: 'Workflows', icon: 'type-hierarchy', title: t.prompt.slice(0, 60) || 'Agentic workflow', hint: `${t.agents.length} agents`, run: () => openTeam(t.surface) })),
     ...settingsIndex().map((x): Entry => ({ category: 'Settings', icon: 'settings-gear', title: x.label, hint: x.section, keywords: x.keywords, run: () => openSetting(x.section, x.label) })),
     ...commandEntries(projectCommands, cwd),
   ];

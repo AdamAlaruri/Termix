@@ -1,6 +1,7 @@
 // Persistent collections (stored in the local database), the activity log.
 import type { ActivityEvent, AgentProfile, Diagram, SshHost, TerminalProfile, Workflow, WorkflowRun } from '../shared/types';
 import { bridge } from './bridge';
+import type { Team } from './team';
 import { emit } from './store';
 import { svc } from './svc';
 
@@ -32,6 +33,7 @@ export const data = {
   profiles: builtinProfiles,
   terminalProfiles: [] as TerminalProfile[],
   diagrams: [] as Diagram[],
+  teams: [] as Team[],
   templates: [] as Template[],
   workflows: [] as Workflow[],
   runs: [] as WorkflowRun[],
@@ -44,7 +46,7 @@ export const data = {
   activity: [] as ActivityEvent[],
 };
 
-export type Collection = 'profiles' | 'terminalProfiles' | 'diagrams' | 'templates' | 'workflows' | 'hosts' | 'roots' | 'dashboard' | 'plugins' | 'sync' | 'links';
+export type Collection = 'profiles' | 'terminalProfiles' | 'diagrams' | 'teams' | 'templates' | 'workflows' | 'hosts' | 'roots' | 'dashboard' | 'plugins' | 'sync' | 'links';
 
 export function save(key: Collection) {
   svc('kvSet', key, data[key]);

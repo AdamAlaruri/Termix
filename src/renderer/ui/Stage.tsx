@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PaneNode, Surface, Workspace } from '../../shared/types';
 import { statusOf as agentStatus } from '../agents';
 import { bridge } from '../bridge';
-import { assignment } from '../team';
+import { assignment, teamAt } from '../team';
 import { closeSurfaces, renameSurface, run } from '../commands';
 import { keysFor } from '../keys';
 import * as layout from '../layout';
@@ -73,7 +73,7 @@ function TabBar({ w, pane, focused }: { w: Workspace; pane: PaneNode; focused: b
           return (
             <div
               key={id}
-              className={`tab ${pane.active === id ? 'active' : ''}`}
+              className={`tab ${pane.active === id ? 'active' : ''} ${unread ? 'unread' : ''}`}
               data-surface={id}
               title={s.kind === 'browser' ? s.url : job ? `${job.agent}: ${job.task} (${job.state})\n${agentStatus(id)?.activity ?? ''}` : s.cwd}
               draggable
@@ -87,9 +87,8 @@ function TabBar({ w, pane, focused }: { w: Workspace; pane: PaneNode; focused: b
               onContextMenu={(e) => openMenu(e, tabMenu(w, pane, id))}
             >
               <Icon name={s.kind === 'browser' ? 'globe' : /claude/i.test(state.meta[id]?.agent ?? '') ? 'claude' : 'terminal'} size={13} />
-              <span className="ellipsis">{store.surfaceTitle(s)}{job && <small className={`tab-task st-${job.state}`}>{job.task}</small>}</span>
+              <span className="ellipsis">{store.surfaceTitle(s)}{job && <small className="tab-task">{job.task}</small>}</span>
               {s.exitCode !== undefined && <span className="exit">{s.exitCode}</span>}
-              {unread && <span className="tab-dot" />}
               <button className="tab-close" title="Close tab" onClick={(e) => { e.stopPropagation(); closeSurfaces([id]); }}><Icon name="close" size={11} /></button>
             </div>
           );
@@ -297,8 +296,8 @@ export function Stage() {
               />
             ))}
           </div>
-          {unread && <div className="ring" />}
-          {state.flash[active] > Date.now() - 1000 && <div key={state.flash[active]} className="ring flash" />}
+          {unread && !teamAt(active) && <div className="ring" />}
+          {state.flash[active] > Date.now() - 1000 && !teamAt(active) && <div key={state.flash[active]} className="ring flash" />}
           {state.find === active && terminals.terminals.has(active) && <FindBar key={active} id={active} />}
         </div>,
       );

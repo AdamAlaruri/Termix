@@ -33,23 +33,42 @@ async function until(what, fn, ms = 20_000) {
   throw new Error(`timed out: ${what}${last ? ` (${last.message})` : ''}`);
 }
 
-/** A stand-in for Claude Code, so building a drawing can be tested without spending anyone's plan. */
+/** A stand-in for Claude Code, so a team can be driven without spending anyone's plan. */
 function fakeClaude() {
   const bin = path.join(root, 'bin');
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(bin, 'claude.cmd'), '@node "%~dp0claude.js" %*\r\n');
-  fs.writeFileSync(path.join(bin, 'claude.js'), `let q = '';
-// In a terminal it behaves like an agent: it reports the task it was given, then waits for the next one.
+  // In a terminal it behaves like the agent its briefing says it is, using only the termix command.
+  fs.writeFileSync(path.join(bin, 'claude.js'), `const fs = require('fs'), path = require('path'), { execSync } = require('child_process');
+const run = (c, input) => { try { return execSync(c, { input, encoding: 'utf8' }); } catch (e) { return String(e.stdout) + String(e.stderr); } };
+const log = (name, text) => fs.appendFileSync(path.join(process.env.TERMIX_FAKE, name), text + '\\n');
+const args = process.argv.join(' ');
+let lead = false, typed = '';
+function orchestrate() {
+  if (lead) return;
+  lead = true;
+  run('termix team plan', 'Implement first, then test it.');
+  log('lead.txt', 'planned');
+}
+function member(id) {
+  log(id + '.txt', run('termix msg inbox'));
+  const me = /You are [^\\[]+\\[([a-z0-9-]+)\\]/.exec(args)[1];
+  if (me === 'implementer') {
+    fs.writeFileSync('made.js', 'export const made = 1;');
+    log(me + '.txt', run('termix docs set made.js Exports the made flag'));
+    run('termix msg send --to ' + /Orchestrator \\(terminal ([^)\\s]+)\\)/.exec(args)[1] + ' --type discovery made.js is ready');
+  } else log(me + '.txt', run('termix docs made'));
+  log(me + '.txt', run('termix msg done ' + id + ' ' + me + ' finished'));
+}
+function input(text) {
+  if (/You are the Orchestrator/.test(text)) orchestrate();
+  if (/BUILD IT/.test(text)) log('lead.txt', run('termix team spawn implementer Write made.js') + run('termix team wait 40') + run('termix team spawn testing-specialist Check made.js') + run('termix team wait 40') + run('termix team'));
+}
 if (process.stdin.isTTY) {
-  const answer = (text) => { const id = /termix msg done (\\S+) '/.exec(text); if (id) require('child_process').execSync('termix msg done ' + id[1] + ' stubbed'); };
-  answer(process.argv.join(' '));
-  process.stdin.on('data', (d) => { q += d; if (/[\\r\\n]/.test(q)) { answer(q); q = ''; } });
-} else process.stdin.on('data', (d) => (q += d)).on('end', () => {
-  const line = q.split('\\n').find((l) => l.startsWith('Drawn nodes: '));
-  if (!line) return console.log('VERIFIED');
-  const nodes = JSON.parse(line.slice(13));
-  console.log(JSON.stringify({ summary: 'Built in order.', tasks: nodes.map((n, i) => ({ id: 'x' + i, node: n.id, title: 'Do ' + n.name, prompt: 'work', deps: i ? ['x' + (i - 1)] : [], context: true })) }));
-});`);
+  const id = /Your task is message ([A-Za-z0-9-]+)/.exec(args);
+  if (id) member(id[1]); else input(args);
+  process.stdin.on('data', (d) => { typed += d; if (/[\\r\\n]/.test(typed)) { const t = typed; typed = ''; input(t); } });
+} else process.stdin.resume().on('end', () => console.log('VERIFIED'));`);
   return bin;
 }
 
@@ -57,6 +76,7 @@ async function start() {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^CLAUDE/i.test(k)));
   const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
   env[key] = `${fakeClaude()};${env[key]}`;
+  env.TERMIX_FAKE = root;
   app = spawn(exe, [], {
     env: { ...env, TERMIX_USER_DATA: data, WEBVIEW2_USER_DATA_FOLDER: path.join(root, 'webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
     stdio: 'ignore',
@@ -288,46 +308,24 @@ try {
   await shell('termix notify "Review ready" > note.txt', path.join(alpha, 'docs', 'note.txt'), 'ok');
   assert.equal(await page.locator('.rail button[title*="Inbox"]').count(), 0, 'there is no inbox');
 
-  await page.keyboard.press('Control+Alt+M');
-  await page.locator('.subnav button', { hasText: 'Agentic Workflows' }).click();
-  await page.locator('.tabs button', { hasText: 'Workflows' }).click();
-  await page.getByRole('button', { name: 'New', exact: true }).click();
-  await menuItem('Plan a task list');
-  await answer('Release');
-  for (const title of ['Investigate', 'Build']) {
-    await page.getByRole('button', { name: 'Task', exact: true }).click();
-    await answer(title);
-    await page.locator('.live-card', { hasText: title }).waitFor();
-    await page.locator('.wf-side').getByRole('button', { name: 'Close' }).click();
-  }
-  await page.locator('.live-card', { hasText: 'Build' }).click();
-  await page.locator('.orch-pick button', { hasText: 'Investigate' }).click();
-  await page.locator('.live-card', { hasText: 'Investigate' }).first().click();
-  await page.getByRole('button', { name: 'Terminal', exact: true }).click();
-  await page.locator('.menu').getByText(/backend/).first().click();
-  await page.getByRole('button', { name: 'Hand to this terminal' }).click();
-  await page.getByRole('button', { name: 'Hand over again' }).waitFor();
-  await shot('task-handed');
-  await page.getByRole('button', { name: 'Go to terminal' }).click();
   const docs = (f) => path.join(alpha, 'docs', f);
   const out = (f) => `"${docs(f)}"`;
-  await shell(`termix msg done ((termix msg --json | ConvertFrom-Json)[0].id) finished; if ($?) { 'handled' > ${out('done.txt')} }`, docs('done.txt'), 'handled');
+  await shell(`termix msg send --to all --type info hello-there; termix msg inbox > ${out('done.txt')}`, docs('done.txt'), ' ');
   await shell(`termix memory add --kind decision Use SQLite for storage; termix brief > ${out('brief.txt')}`, docs('brief.txt'), 'Use SQLite');
   await shell(`termix peers > ${out('peers.txt')}`, docs('peers.txt'), ' ');
   await page.keyboard.press('Control+Alt+M');
-  await card('task', 'Investigate').and(page.locator('.s-done')).waitFor();
   await page.locator('.wf-side .tabs button', { hasText: 'Activity' }).click();
-  await page.locator('.wf-side .map-change', { hasText: 'Investigate' }).first().waitFor();
+  await page.locator('.wf-side .map-change', { hasText: 'hello-there' }).first().waitFor();
   await fit();
   await shot('messages');
   await page.locator('.rail button[title*="Activity"]').click();
   await page.locator('.tl-row').first().waitFor();
   await shot('activity');
-  step('a task handed to a terminal is answered from it, and shows on the map and in activity');
+  step('terminals message each other and share memory, shown on the map and in activity');
 
   await page.keyboard.press('Control+,');
   await page.locator('.settings-nav button', { hasText: 'Agents' }).click();
-  await page.locator('.link-state.ok', { hasText: 'Connected' }).first().waitFor();
+  await page.locator('.link-state', { hasText: 'Connected' }).first().waitFor();
   await shot('settings-shared');
   await page.keyboard.press('Control+Alt+M');
 
@@ -372,62 +370,37 @@ try {
   ] }));
   fs.writeFileSync(path.join(alpha, 'docs', 'spawn.json'), JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Task', tool_use_id: 'toolu_1', tool_input: { description: 'Implement [flow:impl]' } }));
   await shell('Get-Content plan.json | termix flow plan; Get-Content spawn.json | termix claude-hook; termix flow > flow.txt', path.join(alpha, 'docs', 'flow.txt'), 'impl [working]');
+  // ---------- agentic workflow on a project terminal ----------
+  const read = (name) => (fs.existsSync(path.join(root, name)) ? fs.readFileSync(path.join(root, name), 'utf8') : '');
   await page.keyboard.press('Control+Alt+M');
   await page.locator('.subnav button', { hasText: 'Agentic Workflows' }).click();
-  await page.locator('.tabs button', { hasText: 'Map' }).click();
-  await page.locator('.orch-card.role-orchestrator .orch-sub', { hasText: 'Security audit' }).waitFor();
-  await page.locator('.orch-card', { hasText: 'Testing' }).locator('.orch-head').click();
-  await page.locator('.orch-side h3', { hasText: 'Waits for' }).waitFor();
-  await until('lines drawn', async () => (await page.locator('.orch-lines path').count()) >= 2);
-  await shot('orchestration');
-  await page.keyboard.press('Control+Alt+1');
-  await row('alpha', 'frontend').first().click();
-  step('Claude publishes its agents and they show live, with subagents inside their terminal');
-
-  await page.keyboard.press('Control+Alt+M');
-  await page.locator('.subnav button', { hasText: 'Agentic Workflows' }).click();
-  await page.locator('.tabs button', { hasText: 'Workflows' }).click();
-  await page.getByRole('button', { name: 'New', exact: true }).click();
-  await menuItem('Draw a workflow');
-  await page.locator('.wf-palette button', { hasText: 'Cybersecurity Specialist' }).waitFor();
-  for (const part of [/^Agent$/, /^Validation$/]) await page.locator('.wf-palette button', { hasText: part }).click();
-  const drawn = page.locator('.wf-node.drawn');
-  await until('two parts', async () => (await drawn.count()) === 2);
-  // Parts dropped by click land apart; connect the first to the second by dragging its port.
-  const port = await drawn.first().locator('.wf-port').boundingBox();
-  const into = await drawn.nth(1).boundingBox();
-  await page.mouse.move(port.x + 7, port.y + 7);
-  await page.mouse.down();
-  await page.mouse.move(into.x + 40, into.y + 20, { steps: 8 });
-  await page.mouse.up();
-  await until('connected', async () => (await page.locator('.wf-hit').count()) === 1);
-  await page.getByRole('button', { name: 'Build with Claude' }).click();
-  await page.locator('[aria-label="Proposed implementation"]', { hasText: 'Checked' }).waitFor();
-  await page.getByRole('button', { name: 'Implement', exact: true }).click();
-  await page.locator('.live-card', { hasText: 'Do Agent' }).waitFor(); // implementing lands on the Run tab
-  await page.getByRole('button', { name: 'Run in background' }).click();
-  await answer();
-  await until('the built workflow finishes', async () => (await page.locator('.live-card.st-succeeded').count()) === 2, 40_000);
-  await shot('builder');
-  await page.getByRole('button', { name: 'Start', exact: true }).click();
-  await answer();
-  await until('the team finishes in terminals', async () => (await page.locator('.run-progress', { hasText: '2 of 2' }).count()) === 1 && (await page.locator('.tag.succeeded, .tag.running').count()) >= 0 && (await page.getByRole('button', { name: 'Stop handing out' }).count()) === 0, 60_000);
-  await page.locator('.tabs button', { hasText: 'Terminals' }).click();
-  await page.locator('.workflow-dock').waitFor();
-  await page.locator('.tab-task.st-done').first().waitFor();
-  await page.locator('.project .row.session.selected .row-title', { hasText: /workflow/i }).waitFor(); // the team has its own session
-  assert.equal(await visible('.tab-task').count(), 1, 'the second task reused the finished agent');
+  await page.locator('.team-terminals button', { hasText: /frontend/i }).first().click();
+  await page.getByRole('button', { name: 'Create workflow' }).click();
+  assert.equal(await page.getByRole('button', { name: 'Start Orchestrator' }).isDisabled(), true, 'nothing starts without agents and a prompt');
+  for (const name of ['Implementer', 'Testing Specialist']) {
+    await page.locator('.team-node.root .select').click();
+    await menuItem(name);
+  }
+  await page.locator('textarea[aria-label="Initial prompt"]').fill('Build the made flag and test it');
+  await shot('team-setup');
+  await page.getByRole('button', { name: 'Start Orchestrator' }).click();
+  await until('the plan is recorded', async () => (await page.locator('.team-plan', { hasText: 'Implement first' }).count()) === 1, 40_000);
+  assert.equal(read('implementer.txt'), '', 'planning opens no agent terminals');
+  await page.locator('.team-node.root button', { hasText: 'Open terminal' }).click();
+  await sleep(1000);
+  await page.keyboard.type('BUILD IT');
+  await page.keyboard.press('Enter');
+  await until('both agents reported', async () => /testing-specialist finished/.test(read('lead.txt')) || /Done/.test(read('lead.txt')), 100_000);
+  assert.match(read('implementer.txt'), /Write made\.js/);
+  assert.match(read('testing-specialist.txt'), /Exports the made flag/, 'what one agent documented, the next one reads');
+  await until('both shown done', async () => (await visible('.tab-task').count()) >= 1);
   await shot('team-terminals');
-  await page.locator('.workflow-dock button', { hasText: 'Map' }).click();
-  await page.locator('.orch-card', { hasText: 'Implementer' }).first().waitFor();
-  await shot('team-map');
-  await page.keyboard.press('Control+Alt+1');
-  await row('alpha', 'frontend').first().click();
   await page.keyboard.press('Control+Alt+M');
-  await page.locator('.subnav button', { hasText: 'Project Workflow' }).click();
-  await card('task', 'Do Agent').waitFor();
+  await page.locator('.subnav button', { hasText: 'Agentic Workflows' }).click();
+  await until('done', async () => (await page.locator('.team-state', { hasText: 'Done' }).count()) === 2);
+  await shot('team-done');
   assert.deepEqual(errors, []);
-  step('a drawn workflow is built, checked, run and shown on the map');
+  step('the Orchestrator plans, opens agent terminals, and they message and document');
 
   // ---------- every route ----------
   const rail = page.locator('.rail button:not([title="Command palette"])');

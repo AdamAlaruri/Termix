@@ -119,12 +119,11 @@ export function Codebase() {
             const hot = n.kind === 'code' && recent.get(n.id);
             const count = n.kind === 'code' ? noted(n.id).length : 0;
             return (
-              <div key={n.id} className={`wf-node k-${n.kind === 'task' ? 'symbol' : n.kind} s-${hot ? (hot.size > 1 ? 'blocked' : 'active') : 'idle'} ${picked === n.id ? 'on' : ''} ${near?.has(n.id) ? 'near' : ''}`}
+              <div key={n.id} className={`wf-node k-${n.kind} s-${hot ? (hot.size > 1 ? 'blocked' : 'active') : 'idle'} ${picked === n.id ? 'on' : ''} ${near?.has(n.id) ? 'near' : ''}`}
                 style={{ left: n.x, top: n.y, width: BOX.w, height: BOX.h }} title={n.id === ROOT ? n.label : n.id}>
                 <button type="button" className="wf-body" onClick={() => setPicked(n.id)} onDoubleClick={() => n.children && n.id !== ROOT && toggle(n.id)}>
                   <span className="wf-icon"><Icon name={n.kind === 'group' || n.kind === 'project' ? 'folder' : 'code'} size={14} /></span>
                   <span className="wf-text"><b className="ellipsis">{n.label}</b><small className="ellipsis">{n.detail}{count > 0 && ` · ${count} note${count === 1 ? '' : 's'}`}</small></span>
-                  <i className="wf-dot" />
                 </button>
                 {n.children > 0 && n.id !== ROOT && (
                   <button type="button" className="wf-fold wf-pick" aria-expanded={!folded.has(n.id)} aria-label={`${folded.has(n.id) ? 'Expand' : 'Collapse'} ${n.label}`} onClick={() => toggle(n.id)}>
