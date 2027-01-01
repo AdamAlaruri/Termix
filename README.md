@@ -41,7 +41,7 @@ A **project** is a folder. It holds any number of **sessions**, and each session
 
 **Codebase** maps every folder, file, function and class, and what imports what. Pick a file to see its notes, its importers and which terminal changed it recently. Two terminals editing one file within 30 minutes are warned (needs the Claude Code hooks). Terminals read the same information with `termix code [PATH]`.
 
-**Agentic Workflows** is a drawing board: drag orchestrators, agents, terminals, conditions and outputs, and connect them. **Build with Claude** turns the drawing into tasks, lists any step it left out or reordered, and waits for you to choose Implement. **Start** runs it in real terminals: each task opens (or reuses) a Claude Code agent in the run's own session once what it waits for is done, the **Terminals** tab shows them with their tasks, and agents report with `termix msg done`. It needs the Claude Code CLI. **Run in background** runs the same tasks without terminals. Drag agent profiles from the palette onto the canvas, and save a drawing as a template. Project Workflow shows the run live.
+**Agentic Workflows** runs a team on the project's own terminals. Pick a terminal tab, give it a hierarchy of agents and brief its Orchestrator. The Orchestrator plans first, then opens a terminal per agent with `termix team spawn`, and everyone talks through `termix msg`. The hierarchy, tasks and state are saved. Agents record what files do with `termix docs`. It needs the Claude Code CLI.
 
 ## Shared memory and terminal messages
 
@@ -111,15 +111,9 @@ A `termix.json` in a folder adds commands to the palette:
 - Running programs do not survive a restart. Layout, folders, scrollback and browser addresses do; Claude Code sessions resume if hooks are set up.
 - Not built from CMUX: multiple windows, SSH workspaces, Claude Code Teams panes, full browser automation, find in directory, auto-update, cloud and iOS features.
 
-Design notes are in `research\`.
+## Background sessions
 
-## 0.2: command center
-
-The rail on the left opens Canvas, Command Center, Agent Inbox, Activity, History, Projects and Settings
-(also in the command palette, Ctrl+Shift+P). See [TERMIX_PROGRESS.md](TERMIX_PROGRESS.md) for what is complete,
-partial or untested, [docs/API.md](docs/API.md) and [docs/PLUGINS.md](docs/PLUGINS.md).
-
-Terminal processes now keep running after the window closes. Settings → "Quit and end all sessions" ends them.
+Terminal processes keep running after the window closes. Settings → "Quit and end all sessions" ends them.
 Terminal output is saved to a local searchable history; turn it off in Settings.
 
 ## Architecture
@@ -132,10 +126,6 @@ Data is in `%APPDATA%\Termix-rs`: `workspace.json` (versioned, written atomicall
 A restart restores layout, folders and scrollback. Running programs survive only while the session host does: closing the window keeps it alive; a reboot or **Quit and end all sessions** does not.
 
 Limits of the Tauri window: keyboard shortcuts do not work while a web page in a browser pane has focus, and clicking inside a page does not move pane focus.
-
-### Old Electron build
-
-`src/main/`, `src/cli/`, `src/preload.ts` and `test/e2e.mjs` are the earlier Electron backend. They are no longer built, type-checked or compatible with the current window, and can be deleted. It kept its data in `%APPDATA%\Termix`, which the Rust app does not read.
 
 ## Icons
 

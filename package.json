@@ -3,7 +3,6 @@
   "productName": "Termix",
   "version": "0.2.0",
   "description": "Windows workspace for terminals and AI coding agents",
-  "main": "dist/main.js",
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "node scripts/build.mjs --tauri && cargo run --release --bin termix-app --manifest-path src-tauri/Cargo.toml",
@@ -13,37 +12,9 @@
     "test:app": "node test/app.mjs",
     "dist": "npx @tauri-apps/cli build"
   },
-  "build": {
-    "appId": "dev.termix.app",
-    "productName": "Termix",
-    "directories": {
-      "output": "release",
-      "buildResources": "assets"
-    },
-    "files": [
-      "dist/**",
-      "package.json"
-    ],
-    "asarUnpack": [
-      "node_modules/node-pty/**",
-      "dist/cli.js",
-      "dist/ptyhost.js"
-    ],
-    "npmRebuild": false,
-    "win": {
-      "icon": "assets/icon.ico",
-      "signAndEditExecutable": true
-    },
-    "nsis": {
-      "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true
-    }
-  },
   "dependencies": {
     "@fontsource-variable/inter": "^6.0.1",
     "lucide-react": "^1.96.0",
-    "node-pty": "^1.1.0",
     "simple-icons": "^16.42.0"
   },
   "devDependencies": {
@@ -72,8 +43,6 @@
     "@xterm/addon-webgl": "^0.19.0",
     "@xterm/xterm": "^6.0.0",
     "codemirror": "^6.0.2",
-    "electron": "^45.8.2",
-    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "playwright-core": "^1.66.1",
     "react": "^19.3.1",

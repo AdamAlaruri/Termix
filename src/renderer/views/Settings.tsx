@@ -215,7 +215,7 @@ function Plugins() {
           }} />}
         </Setting>
       ))}
-      {!plugins.installed.length && <p className="hint pad">No plugins installed. See docs/PLUGINS.md and examples/plugins.</p>}
+      {!plugins.installed.length && <p className="hint pad">No plugins installed. See examples/plugins.</p>}
       {[...plugins.running.values()].flatMap((r) => Object.entries(r.panels).map(([title, output]) => <div className="pad" key={title}><b>{title}</b><pre className="output">{output}</pre></div>))}
       <div className="panel-actions"><Btn onClick={() => svc('pluginsFolder')}>Open plugins folder</Btn><Btn onClick={() => plugins.reload()}>Reload</Btn></div>
     </Card>

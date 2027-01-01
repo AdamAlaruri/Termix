@@ -7,3 +7,7 @@ test/screenshots/
 dist-ui/
 src-tauri/target/
 src-tauri/gen/
+.env
+.env.*
+*.pem
+*.key
